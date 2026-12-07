@@ -196,9 +196,13 @@ export function Composer(props: Props) {
     !prefixIntact && props.sessionId && text.startsWith("/") && !/\s/.test(text.slice(1))
       ? text.slice(1).toLowerCase()
       : null;
-  const slashMatches = (slashSkills ?? []).filter((s) =>
-    s.name.toLowerCase().includes(slashQuery ?? ""),
-  );
+  const slashMatches = (slashSkills ?? []).filter((s) => {
+    const needle = slashQuery ?? "";
+    return (
+      s.name.toLowerCase().includes(needle) ||
+      (s.display_name || "").toLowerCase().includes(needle)
+    );
+  });
   useEffect(() => {
     // Fetch on each popup open (fresh menu); drop when closed.
     if (slashQuery === null) {
@@ -722,7 +726,12 @@ export function Composer(props: Props) {
                   onMouseEnter={() => setSlashIndex(i)}
                   onClick={() => pickSkill(s)}
                 >
-                  <span className="text-ui font-medium text-accent shrink-0">/{s.name}</span>
+                  <span className="text-ui font-medium text-accent shrink-0">
+                    /{s.display_name || s.name}
+                  </span>
+                  {s.display_name && s.display_name !== s.name ? (
+                    <span className="text-label text-faint shrink-0">{s.name}</span>
+                  ) : null}
                   <span className="text-meta text-faint truncate flex-1">{s.description}</span>
                   <span className="text-label px-1.5 py-0.5 rounded-full border border-line text-faint shrink-0">
                     {s.scope}

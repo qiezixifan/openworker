@@ -5,6 +5,7 @@ import {
   connectManaged,
   getCloudStatus,
   getConnectors,
+  isCloudUiEnabled,
   setOnboarded,
   type CloudStatus,
   type Connector,
@@ -12,6 +13,7 @@ import {
 import { ConnectorBadge } from "../connectors/ConnectorIcon";
 import { ProviderCards, ProviderForm, useProviderSetup } from "../providers/ProviderSetup";
 import { Spinner } from "./AutomationQuickstart";
+import { useBranding } from "../branding";
 
 // First-run onboarding (UX-DECISIONS §24 → §29 → §39): model → your tools → go.
 // §39 (owner design, 2026-07-18): step 1 is a PROVIDER GALLERY — 13 real brand
@@ -40,6 +42,7 @@ const TOOLS_SOON = ["gmail", "google_calendar"];
 
 export function Onboarding({ onDone }: { onDone: (next?: "work" | "gallery" | "automations") => void }) {
   const { t } = useTranslation();
+  const brand = useBranding();
   const [step, setStep] = useState(0);
 
   // -- step 1: model (provider gallery ⇄ key form, shared machinery) ---------------
@@ -124,7 +127,7 @@ export function Onboarding({ onDone }: { onDone: (next?: "work" | "gallery" | "a
         {step === 0 && (
           <section data-testid="ob-step-model" className="flex-1 min-h-0 flex flex-col">
             {/* Persistent header — stays put while the region below swaps (§39). */}
-            <h1 className="text-title font-semibold">{t("onboarding.welcome")}<span className="beta-tag">BETA</span></h1>
+            <h1 className="text-title font-semibold">{t("onboarding.welcome", { brand: brand.name })}<span className="beta-tag">{brand.version}</span></h1>
             <p className="text-ui text-muted mt-0.5 mb-4">
               {t("onboarding.model_intro")}
             </p>
@@ -236,7 +239,7 @@ export function Onboarding({ onDone }: { onDone: (next?: "work" | "gallery" | "a
             {/* The band is PINNED outside the scroll area and its slot never moves: the ask
                 pre-sign-in, a green congrats after — zero layout shift at the moment the user
                 returns from the browser (§41). */}
-            {!cloud?.signed_in ? (
+            {isCloudUiEnabled() ? (!cloud?.signed_in ? (
               <div className="mt-3.5 rounded-xl border border-line bg-paper px-4 py-3 flex items-center gap-3.5 shrink-0">
                 <span className="flex-1 text-ui text-muted leading-snug">
                   <span className="block text-ui font-semibold text-ink mb-0.5">
@@ -290,7 +293,7 @@ export function Onboarding({ onDone }: { onDone: (next?: "work" | "gallery" | "a
                   {t("onboarding.signed_in_desc")}
                 </span>
               </div>
-            )}
+            )) : null}
 
             {/* One footer button, one slot: quiet skip pre-sign-in, black Next after. */}
             <div className="flex items-center mt-3.5">

@@ -20,6 +20,8 @@ import aisuite as ai
 class Skill:
     name: str
     description: str
+    # Chinese/UI label; the stable ASCII `name` remains the tool/API id.
+    display_name: str = ""
     instructions: str = ""  # full body — loaded on demand
     path: Optional[str] = None
     allowed_tools: list[str] = field(default_factory=list)
@@ -76,15 +78,18 @@ class SkillLoader:
         return self._skills.get(name)
 
     def catalog(self) -> list[dict]:
-        return [
-            {"name": s.name, "description": s.description}
-            for s in self._skills.values()
-        ]
+        items = []
+        for skill in self._skills.values():
+            item = {"name": skill.name, "description": skill.description}
+            if skill.display_name and skill.display_name != skill.name:
+                item["display_name"] = skill.display_name
+            items.append(item)
+        return items
 
 
 def _parse_skill(md: Path) -> Skill:
     text = md.read_text(encoding="utf-8")
-    name, description, allowed, body = md.parent.name, "", [], text
+    name, display_name, description, allowed, body = md.parent.name, "", "", [], text
     if text.startswith("---"):
         end = text.find("\n---", 3)
         if end != -1:
@@ -97,12 +102,15 @@ def _parse_skill(md: Path) -> Skill:
                 key, value = key.strip().lower(), value.strip()
                 if key == "name" and value:
                     name = value
+                elif key in ("display_name", "display-name", "title") and value:
+                    display_name = value
                 elif key == "description":
                     description = value
                 elif key in ("allowed-tools", "allowed_tools"):
                     allowed = [t.strip() for t in value.split(",") if t.strip()]
     return Skill(
         name=name,
+        display_name=display_name or name,
         description=description,
         instructions=body.strip(),
         path=str(md.parent),
@@ -118,7 +126,14 @@ def skill_catalog_text(
     ]
     if not catalog:
         return ""
-    lines = [f"- {c['name']}: {c['description']}" for c in catalog]
+    lines = [
+        (
+            f"- {c['display_name']} ({c['name']}): {c['description']}"
+            if c.get("display_name") and c["display_name"] != c["name"]
+            else f"- {c['name']}: {c['description']}"
+        )
+        for c in catalog
+    ]
     return (
         "Available skills — call load_skill(name) to load one's full instructions when "
         "it's relevant to the task:\n" + "\n".join(lines)

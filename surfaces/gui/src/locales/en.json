@@ -1666,7 +1666,7 @@
     "two_ways": "Two good ways to start:",
     "waiting": "Waiting…",
     "youre_set_up": "You're set up",
-    "welcome": "Welcome to OpenWorker",
+    "welcome": "Welcome to {{brand}}",
     "tool_outlook_benefit": "Stay on top of email",
     "tool_outlook_detail": "Outlook — triage mail, draft replies, run your calendar.",
     "tool_slack_benefit": "Keep up with Slack",

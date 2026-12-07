@@ -6,6 +6,16 @@
 export const isTauri = (): boolean =>
   typeof (globalThis as any).__TAURI__ !== "undefined";
 
+/** Set the visible window/document title (the OS app name/bundle is build-time). */
+export const setWindowTitle = (title: string): void => {
+  if (typeof document !== "undefined") document.title = title;
+  try {
+    (globalThis as any).__TAURI__?.window?.getCurrentWindow?.()?.setTitle?.(title);
+  } catch {
+    // Browser or an older shell: document.title above is enough.
+  }
+};
+
 // "macos" | "windows" | "linux" — injected by the shell (std::env::consts::OS) before the
 // SPA loads; userAgent fallback covers browser dev. The macOS overlay-titlebar layout (and
 // its traffic-light compensations) must NEVER apply on Windows, which keeps its native

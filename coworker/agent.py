@@ -208,6 +208,9 @@ def _skill_dirs(workspace: Optional[Path]) -> list[Path]:
     dirs = [state_dir() / "skills"]
     if workspace is not None:
         dirs.append(workspace / ".coworker" / "skills")
+    # Administrator-managed skills come last so they win a same-name collision,
+    # matching SkillStore.rows() and the Settings explanation.
+    dirs.append(state_dir() / "enterprise-skills")
     # Inside an OpenShell sandbox its own skills join the menu (sandbox/inside.py). The
     # folder may be missing, or filled in later, when the user turns proposals on.
     if _openshell.inside_openshell():

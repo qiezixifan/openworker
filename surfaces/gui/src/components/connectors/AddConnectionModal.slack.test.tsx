@@ -28,6 +28,7 @@ vi.mock("../../api", () => ({
   waitForCloudSignIn: (onDone: (s: { signed_in: boolean; account: string; user_id: string } | null) => void) =>
     waitForCloudSignIn(onDone),
   announceCloudChanged: () => announceCloudChanged(),
+  isCloudUiEnabled: () => true,
 }));
 
 import { AddConnectionModal } from "./AddConnectionModal";

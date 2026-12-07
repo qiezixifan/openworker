@@ -6,21 +6,26 @@ import {
   CLOUD_CHANGED,
   cloudLogin,
   cloudLogout,
+  enterpriseLogout,
   getAutomations,
   getCloudStatus,
+  getEnterpriseStatus,
   getPersonas,
   getSettings,
   INBOX_UNLOCK,
   isCloudMode,
+  isCloudUiEnabled,
   PERSONAS_CHANGED,
   setNavLayout,
   waitForCloudSignIn,
   type Automation,
   type CloudStatus,
+  type EnterpriseStatus,
   type Persona,
   type RecentWorkspace,
   type SurfaceVisibility, Machine } from "../api";
 import { cloudMe } from "../cloudAuth";
+import { useBranding } from "../branding";
 import type { SessionInfo } from "../types";
 import { isProjectScoped, shortPersonaName } from "../personaScope";
 import { ConnectorIcon } from "../connectors/ConnectorIcon";
@@ -156,6 +161,9 @@ interface Props {
   onArchiveSession: (id: string, archived: boolean) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
   onManage: () => void;
+  // Self-hosted desktop: the enterprise login lives on Settings ▸ Account,
+  // replacing the old OpenWorker Cloud sign-in.
+  onOpenAccount?: () => void;
   // Grouped-nav gear entry point (§7). "Manage coworkers…" moved to the composer's
   // setup-row picker (UX-029).
   onOpenPersona: (id: string) => void;
@@ -204,11 +212,18 @@ const compactAge = (iso?: string | null): string => {
 
 export function Sidebar(props: Props) {
   const { t } = useTranslation();
+  const brand = useBranding();
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   // The account row (§26): cloud sign-in status drives the avatar/name/dot; refreshed on
   // focus and whenever the menu opens (sign-in completes out-of-band in the browser).
   const [cloud, setCloud] = useState<CloudStatus | null>(null);
+  // Self-hosted desktop: the enterprise account replaces the Cloud account in
+  // the same footer menu. Null until the first status read.
+  const [enterprise, setEnterprise] = useState<EnterpriseStatus | null>(null);
+  const refreshEnterprise = () => {
+    if (!isCloudUiEnabled()) getEnterpriseStatus().then(setEnterprise).catch(() => {});
+  };
   // Inbox chip sticky unlock (§26): absent until the product first parks an item (or a
   // session first goes Unattended), then permanent. Per-device, like nav collapse.
   const [inboxUnlocked, setInboxUnlocked] = useState(
@@ -217,7 +232,11 @@ export function Sidebar(props: Props) {
   const refreshCloud = () => getCloudStatus().then(setCloud).catch(() => {});
   useEffect(() => {
     refreshCloud();
-    const onFocus = () => refreshCloud();
+    refreshEnterprise();
+    const onFocus = () => {
+      refreshCloud();
+      refreshEnterprise();
+    };
     window.addEventListener("focus", onFocus);
     window.addEventListener(CLOUD_CHANGED, onFocus);
     const unlock = () => {
@@ -409,11 +428,23 @@ export function Sidebar(props: Props) {
   // On the hosted dashboard the identity comes from the Auth0 sign-in gate instead — the
   // gateway account concept ("OpenWorker Cloud" sign-in) does not exist there.
   const hostedActor = isCloudMode() ? (cloudMe()?.actor ?? "") : "";
-  const accountEmail = hostedActor || (cloud?.signed_in ? cloud.account : "");
-  const accountName = accountEmail
-    ? accountEmail.split("@")[0].replace(/^./, (c) => c.toUpperCase())
-    : "";
-  const accountSignedIn = Boolean(hostedActor) || Boolean(cloud?.signed_in);
+  // Desktop self-hosted build: the footer account is the enterprise account.
+  // Hosted dashboards keep their Auth0 identity.
+  const enterpriseMode = !isCloudMode() && !isCloudUiEnabled();
+  const enterpriseUser = enterprise?.user ?? null;
+  const enterpriseSignedIn = Boolean(enterprise?.logged_in && enterpriseUser);
+  const enterpriseName = enterpriseUser?.display_name || enterpriseUser?.username || "";
+  const accountEmail = enterpriseMode
+    ? (enterpriseUser?.username ?? "")
+    : hostedActor || (cloud?.signed_in ? cloud.account : "");
+  const accountName = enterpriseMode
+    ? enterpriseName
+    : accountEmail
+      ? accountEmail.split("@")[0].replace(/^./, (c) => c.toUpperCase())
+      : "";
+  const accountSignedIn = enterpriseMode
+    ? enterpriseSignedIn
+    : Boolean(hostedActor) || Boolean(cloud?.signed_in);
 
   // Roll the per-session attention/liveness up to the persona header and the footer Inbox: the
   // accent count bubbles (sum), the liveness dot aggregates (working wins over sleeping).
@@ -1085,7 +1116,7 @@ export function Sidebar(props: Props) {
             <Icon name="sidebar" size={16} />
           </button>
         )}
-        <div className="brand-wordmark text-body">OpenWorker<span className="beta-tag">beta</span></div>
+        <div className="brand-wordmark text-body">{brand.name}<span className="beta-tag">{brand.version}</span></div>
       </div>
 
       {props.settingsRail ? (
@@ -1283,7 +1314,62 @@ export function Sidebar(props: Props) {
                 data-testid="account-menu"
                 role="menu"
               >
-                {cloud?.signed_in || hostedActor ? (
+                {enterpriseMode ? (
+                  enterpriseSignedIn ? (
+                    <div className="px-3 py-2 mb-1 border-b border-line">
+                      <div className="text-label text-faint">企业账号</div>
+                      <div
+                        className="mt-1 text-ui text-ink truncate"
+                        title={enterpriseUser?.username}
+                      >
+                        {enterpriseName}
+                      </div>
+                      <div className="text-meta text-muted">
+                        {enterpriseUser?.role === "admin" ? "管理员" : "员工"}
+                        {enterpriseUser?.username ? ` · @${enterpriseUser.username}` : ""}
+                      </div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <button
+                          className="text-ui px-2 py-1 rounded-lg border border-line bg-paper hover:border-lineStrong"
+                          data-testid="account-enterprise-settings"
+                          onClick={() => {
+                            setAppMenuOpen(false);
+                            props.onOpenAccount?.();
+                          }}
+                        >
+                          账号设置
+                        </button>
+                        <button
+                          className="text-ui px-2 py-1 rounded-lg border border-line bg-paper hover:border-lineStrong"
+                          data-testid="account-enterprise-sign-out"
+                          onClick={async () => {
+                            setAppMenuOpen(false);
+                            await enterpriseLogout().catch(() => {});
+                            refreshEnterprise();
+                          }}
+                        >
+                          退出登录
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="px-3 py-1.5 text-label text-faint border-b border-line">
+                        企业账号未登录
+                      </div>
+                      <button
+                        className="w-full flex items-center gap-2.5 px-3 py-1.5 mb-1 text-ui text-left text-accent hover:bg-paper"
+                        data-testid="account-enterprise-sign-in"
+                        onClick={() => {
+                          setAppMenuOpen(false);
+                          props.onOpenAccount?.();
+                        }}
+                      >
+                        <Icon name="user" size={15} className="shrink-0" /> 登录企业账号
+                      </button>
+                    </>
+                  )
+                ) : (isCloudMode() || isCloudUiEnabled()) && (cloud?.signed_in || hostedActor ? (
                   /* Just the email — being signed in is implicit. On the hosted
                      dashboard this is the Auth0 identity; the gateway sign-in
                      below makes no sense there (no sidecar to open a browser). */
@@ -1317,7 +1403,7 @@ export function Sidebar(props: Props) {
                       <Icon name="plug" size={15} className="shrink-0" /> {t("sidebar.sign_in")}
                     </button>
                   </>
-                )}
+                ))}
                 {appMenuItem(
                   "inbox",
                   t("nav.inbox"),
@@ -1336,7 +1422,7 @@ export function Sidebar(props: Props) {
                 )}
                 {/* No Automations here — the sidebar's top nav already carries it. */}
                 {appMenuItem("audit", t("nav.activity"), props.onOpenAudit, props.auditActive)}
-                {cloud?.signed_in && (
+                {(isCloudMode() || isCloudUiEnabled()) && cloud?.signed_in && (
                   <>
                     <div className="h-px bg-line my-1 mx-2" />
                     {appMenuItem("signOut", t("sidebar.sign_out"), async () => {
@@ -1356,12 +1442,21 @@ export function Sidebar(props: Props) {
             }
             data-testid="account-row"
             onClick={() => {
-              if (!appMenuOpen) refreshCloud();
+              if (!appMenuOpen) {
+                refreshCloud();
+                refreshEnterprise();
+              }
               setAppMenuOpen((v) => !v);
             }}
             aria-haspopup="menu"
             aria-expanded={appMenuOpen}
-            aria-label={accountSignedIn ? t("sidebar.account_aria", { email: accountEmail }) : t("sidebar.account_not_signed_in_aria")}
+            aria-label={
+              accountSignedIn
+                ? t("sidebar.account_aria", { email: accountEmail })
+                : enterpriseMode
+                  ? "企业账号"
+                  : t("sidebar.account_not_signed_in_aria")
+            }
           >
             <span
               className={
@@ -1375,7 +1470,11 @@ export function Sidebar(props: Props) {
               {accountSignedIn ? accountName.slice(0, 1).toUpperCase() : "?"}
             </span>
             <span className={"truncate " + (accountSignedIn ? "" : "text-muted")}>
-              {accountSignedIn ? accountName : t("sidebar.not_signed_in_row")}
+              {accountSignedIn
+                ? accountName
+                : enterpriseMode
+                  ? "企业账号"
+                  : t("sidebar.not_signed_in_row")}
             </span>
             {accountSignedIn && (
               <span

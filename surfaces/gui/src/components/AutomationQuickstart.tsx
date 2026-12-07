@@ -6,6 +6,7 @@ import {
   getCloudStatus,
   getConnectors,
   getRecentChannels,
+  isCloudUiEnabled,
   waitForCloudSignIn,
   type CloudStatus,
   type Connector,
@@ -458,7 +459,7 @@ export function AutomationQuickstart({
                       </span>
                     )}
                   </>
-                ) : (
+                ) : isCloudUiEnabled() ? (
                   <button
                     className="px-3.5 py-1 rounded-full border border-line text-ui text-accent hover:bg-panel"
                     onClick={signInThenConnect}
@@ -466,7 +467,7 @@ export function AutomationQuickstart({
                   >
                     {t("automations.sign_in_to_cloud")}
                   </button>
-                )}
+                ) : null}
               </div>
             </div>
           )}

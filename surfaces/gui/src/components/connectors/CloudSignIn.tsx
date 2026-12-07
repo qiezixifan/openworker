@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { announceCloudChanged, cloudLogin, waitForCloudSignIn } from "../../api";
+import { announceCloudChanged, cloudLogin, isCloudUiEnabled, waitForCloudSignIn } from "../../api";
 
 // The signed-out state of every one-click pane: a REAL sign-in button, not a
 // hint pointing at another page. Sign-in completes in the system browser; this
@@ -23,6 +23,9 @@ export function CloudSignInInline({
   const [waiting, setWaiting] = useState(false);
   const cancelRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelRef.current?.(), []);
+  // A self-hosted deployment hides OpenWorker Cloud entirely; its managed
+  // one-click connectors are not part of that deployment.
+  if (!isCloudUiEnabled()) return null;
   return (
     <div className="space-y-1.5">
       <button

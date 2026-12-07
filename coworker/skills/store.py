@@ -93,6 +93,27 @@ class SkillStore:
     def project_dir(self, workspace: str | Path) -> Path:
         return Path(workspace).expanduser().resolve() / ".coworker" / "skills"
 
+    @property
+    def enterprise_dir(self) -> Path:
+        """Administrator-managed skills synced by ``coworker.enterprise``."""
+        return state_dir() / "enterprise-skills"
+
+    def _enterprise_meta(self) -> dict[str, dict[str, Any]]:
+        try:
+            data = json.loads(
+                (state_dir() / "enterprise-skills.json").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            return {}
+        skills = data.get("skills") if isinstance(data, dict) else None
+        if not isinstance(skills, dict):
+            return {}
+        return {
+            str(name): meta
+            for name, meta in skills.items()
+            if isinstance(meta, dict)
+        }
+
     def _base(self, scope: str, workspace: Optional[str | Path]) -> Path:
         if scope == GLOBAL_SCOPE:
             return self.global_dir
@@ -131,12 +152,20 @@ class SkillStore:
                 return self._folder_of(project, name), PROJECT_SCOPE
         if (self.global_dir / name / "SKILL.md").is_file():
             return self._folder_of(self.global_dir, name), GLOBAL_SCOPE
+        if (self.enterprise_dir / name / "SKILL.md").is_file():
+            return self._folder_of(self.enterprise_dir, name), "enterprise"
         raise ValueError(f"Unknown skill: {name}")
 
     def rows(self, workspace: Optional[str | Path] = None) -> list[dict[str, Any]]:
-        """Enriched listing for the Settings screen: scope, source, enabled. Global first,
-        then project (a project row with a colliding name is the effective copy)."""
+        """Enriched listing for the Settings screen.
+
+        Global first, then project (a project copy shadows a global one), then the
+        administrator-managed enterprise set. Enterprise skills win on a name
+        collision: the local row stays visible, marked ``shadowed``, so the user
+        can see why their copy is not the one the model uses.
+        """
         disabled = self.disabled_names()
+        enterprise_present = self.enterprise_dir.is_dir() or bool(self._enterprise_meta())
         out: list[dict[str, Any]] = []
         seen: dict[str, int] = {}
         scopes: list[tuple[Path, str]] = [(self.global_dir, GLOBAL_SCOPE)]
@@ -166,11 +195,60 @@ class SkillStore:
                     "path": str(sub),
                     "files": max(bundled, 0),
                 }
+                if skill.display_name and skill.display_name != skill.name:
+                    row["display_name"] = skill.display_name
+                if enterprise_present:
+                    # Only present in enterprise deployments; absent rows keep the
+                    # historical shape for callers that predate the feature.
+                    row.update(managed=False, effective=True, shadowed=False)
                 if skill.name in seen:  # project copy shadows the global one
                     out[seen[skill.name]] = row
                 else:
                     seen[skill.name] = len(out)
                     out.append(row)
+
+        meta = self._enterprise_meta()
+        base = self.enterprise_dir
+        if base.is_dir():
+            for sub in sorted(base.iterdir()):
+                # Sync uses hidden backup folders during an atomic replace; they
+                # are not user-visible skills.
+                if sub.name.startswith("."):
+                    continue
+                md = sub / "SKILL.md"
+                if not md.is_file():
+                    continue
+                try:
+                    skill = _parse_skill(md)
+                    bundled = sum(1 for p in sub.rglob("*") if p.is_file()) - 1
+                except (OSError, ValueError):
+                    continue
+                info = meta.get(skill.name, {})
+                mandatory = bool(info.get("mandatory"))
+                if skill.name in seen:
+                    # The enterprise copy wins; keep the local row visible and
+                    # explain why it is not the effective one.
+                    out[seen[skill.name]]["shadowed"] = True
+                    out[seen[skill.name]]["effective"] = False
+                enterprise_row = {
+                    "name": skill.name,
+                    "description": skill.description,
+                    "instructions": skill.instructions,
+                    "scope": "enterprise",
+                    "source": "enterprise",
+                    "enabled": True if mandatory else skill.name not in disabled,
+                    "path": str(sub),
+                    "files": max(bundled, 0),
+                    "managed": True,
+                    "effective": True,
+                    "shadowed": False,
+                    "version": info.get("version"),
+                    "updated_at": info.get("updated_at"),
+                    "mandatory": mandatory,
+                }
+                if skill.display_name and skill.display_name != skill.name:
+                    enterprise_row["display_name"] = skill.display_name
+                out.append(enterprise_row)
         return out
 
     # -- mutations ----------------------------------------------------------------
@@ -211,6 +289,8 @@ class SkillStore:
     ) -> dict[str, Any]:
         """Rewrite SKILL.md fields in place; sibling resource files are untouched."""
         folder, scope = self.find(name, workspace)
+        if scope == "enterprise":
+            raise ValueError("This skill is managed by your administrator.")
         current = _parse_skill(folder / "SKILL.md")
         if instructions is not None and not instructions.strip():
             raise ValueError("Skill instructions are required.")
@@ -228,7 +308,9 @@ class SkillStore:
         return {"name": current.name, "scope": scope}
 
     def delete(self, name: str, workspace: Optional[str | Path] = None) -> None:
-        folder, _scope = self.find(name, workspace)
+        folder, scope = self.find(name, workspace)
+        if scope == "enterprise":
+            raise ValueError("This skill is managed by your administrator.")
         if folder.is_symlink():  # never follow a link out of the scope dir
             folder.unlink()
             return
@@ -242,6 +324,8 @@ class SkillStore:
         workspace: Optional[str | Path] = None,
     ) -> dict[str, Any]:
         folder, from_scope = self.find(name, workspace)
+        if from_scope == "enterprise":
+            raise ValueError("This skill is managed by your administrator.")
         if from_scope == to_scope:
             return {"name": name, "scope": to_scope}
         target_base = self._base(to_scope, workspace)
@@ -258,12 +342,22 @@ class SkillStore:
     def disabled_names(self) -> set[str]:
         try:
             data = json.loads(self._settings_path.read_text(encoding="utf-8"))
-            return {str(n) for n in data.get("disabled", [])}
+            disabled = {str(n) for n in data.get("disabled", [])}
         except (OSError, ValueError):
-            return set()
+            disabled = set()
+        # An administrator can mark a skill mandatory; a local disable must not
+        # remove it from the model's menu.
+        for name, meta in self._enterprise_meta().items():
+            if meta.get("mandatory"):
+                disabled.discard(name)
+        return disabled
 
     def set_enabled(self, name: str, enabled: bool) -> None:
         name = validate_name(name)
+        if not enabled:
+            info = self._enterprise_meta().get(name) or {}
+            if info.get("mandatory"):
+                raise ValueError("This skill is mandatory and cannot be disabled.")
         with self._lock:
             disabled = self.disabled_names()
             if enabled:
@@ -329,13 +423,16 @@ class SkillStore:
             for p in staged.rglob("*")
             if p.is_file() and p.name != "SKILL.md"
         )
-        return {
+        result = {
             "token": token,
             "name": name,
             "description": skill.description,
             "instructions": skill.instructions,
             "files": extras,
         }
+        if skill.display_name and skill.display_name != name:
+            result["display_name"] = skill.display_name
+        return result
 
     def _stage_single_md(self, data: bytes, filename: str) -> dict[str, Any]:
         """The bare-.md path: one SKILL.md, no resources. Frontmatter must carry the name
@@ -361,13 +458,16 @@ class SkillStore:
         except ValueError:
             shutil.rmtree(staged, ignore_errors=True)
             raise
-        return {
+        result = {
             "token": token,
             "name": skill.name,
             "description": skill.description,
             "instructions": skill.instructions,
             "files": [],
         }
+        if skill.display_name and skill.display_name != skill.name:
+            result["display_name"] = skill.display_name
+        return result
 
     def confirm_upload(
         self,
@@ -398,8 +498,16 @@ class SkillStore:
             )
         return {"name": name, "scope": scope, "path": str(folder)}
 
+    def staged_dir(self, token: str) -> Path:
+        """The staged folder for an upload token.
+
+        Public so a caller that installs to a custom scope (the enterprise skill
+        sync) can reuse the same validation and staging path as a manual upload.
+        """
+        return self._staging_dir / str(token)
+
     def discard_upload(self, token: str) -> None:
-        staged = self._staging_dir / str(token)
+        staged = self.staged_dir(token)
         shutil.rmtree(staged, ignore_errors=True)
 
 

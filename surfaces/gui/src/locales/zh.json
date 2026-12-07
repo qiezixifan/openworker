@@ -1633,7 +1633,7 @@
     "two_ways": "两种好的开始方式：",
     "waiting": "等待中…",
     "youre_set_up": "设置完成",
-    "welcome": "欢迎使用 OpenWorker",
+    "welcome": "欢迎使用 {{brand}}",
     "tool_outlook_benefit": "随时掌握邮件动态",
     "tool_outlook_detail": "Outlook —— 分诊邮件、起草回复、管理日程。",
     "tool_slack_benefit": "跟上 Slack 的节奏",

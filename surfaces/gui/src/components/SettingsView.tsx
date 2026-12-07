@@ -1,22 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { getI18n, Trans, useTranslation } from "react-i18next";
 import { getStoredLanguage, setLanguage as setI18nLanguage, type Lang } from "../i18n";
 import {
-  announceCloudChanged,
-  CLOUD_CHANGED,
-  cloudLogin,
   getCloudConnections,
   getConnectors,
-  cloudLogout,
   getActiveOrg,
   getCloudMachines,
-  getCloudStatus,
   getMachines,
   MACHINES_CHANGED,
   getMe,
   isCloudMode,
-  waitForCloudSignIn,
-  type CloudStatus,
   type Machine,
   type MeInfo,
   getSettings,
@@ -83,6 +76,7 @@ import { ObservabilitySection } from "./ObservabilitySection";
 import { CustomizationTab } from "./CustomizationTab";
 import { PersonasTab } from "./PersonasTab";
 import { SkillsTab } from "./SkillsTab";
+import { EnterpriseSection } from "./EnterpriseSection";
 import { showPersonas } from "../flags";
 
 // Settings, restructured (Option 2) into a full-page surface that mirrors IntegrationsView's shell:
@@ -244,6 +238,7 @@ type SetIcon =
   | "plug"
   | "shield"
   | "audit"
+  | "cloud"
   | "user";
 // `labelKey` = the i18n key for the label; tabs without one yet show `label` as is.
 type TabDef = { key: SetTab; label: string; labelKey?: string; icon: SetIcon };
@@ -337,7 +332,8 @@ export function SettingsView({
         (tb.key !== "slack" && tb.key !== "github" ? true : inbound.has(tb.key)),
     ),
   }));
-  const wanted = initialTab && (personas || initialTab !== "personas") ? initialTab : "appearance";
+  const wanted =
+    initialTab && (personas || initialTab !== "personas") ? initialTab : "appearance";
   const [tab, setTab] = useState<SetTab>(wanted);
 
   // The machine scope for the MACHINE group ("" = This Mac / the local engine).
@@ -508,6 +504,7 @@ export function SettingsView({
             <SkillsTab
               key={scopeId || "local"}
               machine={scoped}
+              onOpenAccount={() => setTab("account")}
               onCreateSkill={(description) => onCreateSkill?.(description, scoped?.id ?? null)}
             />
           ) : tab === "voice" ? (
@@ -851,17 +848,17 @@ function PersonasSection({
 // sign-in — the same one the sidebar's account menu offers, given a full page.
 function AccountSection() {
   const { t } = useTranslation();
+  // Desktop is a self-hosted deployment: this page is the enterprise login
+  // that replaces the old OpenWorker Cloud sign-in. The hosted dashboard keeps
+  // its Auth0 identity cards.
+  if (!isCloudMode()) return <EnterpriseSection />;
   return (
     <section>
       <PanelHead
         title={t("settingsx.tab.account")}
-        sub={
-          isCloudMode()
-            ? t("settingsx.account.sub_hosted")
-            : t("settingsx.account.sub_desktop")
-        }
+        sub={t("settingsx.account.sub_hosted")}
       />
-      {isCloudMode() ? <HostedAccountCards /> : <DesktopCloudCard />}
+      <HostedAccountCards />
     </section>
   );
 }
@@ -917,74 +914,6 @@ function HostedAccountCards() {
           {t("settingsx.account.organization_help")}
         </div>
       </div>
-    </div>
-  );
-}
-
-function DesktopCloudCard() {
-  const { t } = useTranslation();
-  const [status, setStatus] = useState<CloudStatus | null>(null);
-  const [waiting, setWaiting] = useState(false);
-  const cancelWait = useRef<(() => void) | null>(null);
-
-  useEffect(() => {
-    const load = () =>
-      getCloudStatus()
-        .then(setStatus)
-        .catch(() => setStatus({ signed_in: false, account: "", user_id: "" }));
-    load();
-    window.addEventListener(CLOUD_CHANGED, load);
-    return () => {
-      window.removeEventListener(CLOUD_CHANGED, load);
-      cancelWait.current?.();
-    };
-  }, []);
-
-  const signIn = async () => {
-    setWaiting(true);
-    await cloudLogin().catch(() => {});
-    cancelWait.current?.();
-    cancelWait.current = waitForCloudSignIn((s) => {
-      setWaiting(false);
-      if (s) setStatus(s);
-      if (s?.signed_in) announceCloudChanged();
-    });
-  };
-  const signOut = async () => {
-    await cloudLogout().catch(() => {});
-    announceCloudChanged();
-  };
-
-  return (
-    <div className={CARD + " p-4"} data-testid="cloud-signin-card">
-      <div className={FIELD_LABEL}>{t("settingsx.openworker_cloud")}</div>
-      {status === null ? (
-        <div className="text-meta text-muted mt-2">{t("settingsx.account.checking_signin")}</div>
-      ) : status.signed_in ? (
-        <div className="mt-2 flex items-center gap-3">
-          <span className="w-8 h-8 rounded-full bg-accentSoft text-accent grid place-items-center text-ui font-semibold">
-            {(status.account || "?").slice(0, 1).toUpperCase()}
-          </span>
-          <span className="text-ui text-ink min-w-0 truncate">{status.account}</span>
-          <button className={BTN_BORDERED + " ml-auto"} onClick={() => void signOut()}>
-            {t("sidebar.sign_out")}
-          </button>
-        </div>
-      ) : (
-        <>
-          <div className={FIELD_HELP}>
-            {t("settingsx.account.signin_help")}
-          </div>
-          <button
-            className={BTN_ACCENT + " mt-3"}
-            onClick={() => void signIn()}
-            disabled={waiting}
-            data-testid="account-page-sign-in"
-          >
-            {waiting ? t("cloud.check_browser") : t("cloud.sign_in")}
-          </button>
-        </>
-      )}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
 } from "./cardPayloads";
 import type { GroupedQuestion, QuestionOption, SessionInfo, WsEvent } from "./types";
 import type { DayBoundary, FeedbackWhere, RollupGroup, TurnFeedback, TurnFooter } from "./obs3";
+import { DEFAULT_BRANDING, getBranding, setBranding, type Branding } from "./branding";
 
 declare const __COWORKER_DEV_TOKEN__: string;
 
@@ -74,7 +75,14 @@ const fetch = (
     // cloud call (/m/… proxies, cloud routes) returning 401 is that machine's problem
     // and is handled where the call is made.
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (res.status === 401 && url.startsWith(httpBase()) && !url.includes("/v1/machines/") && !url.includes("/v1/cloud/")) {
+    if (
+      res.status === 401 &&
+      url.startsWith(httpBase()) &&
+      !url.includes("/v1/machines/") &&
+      !url.includes("/v1/cloud/") &&
+      // Enterprise login failures are a form error, not a lost sidecar token.
+      !url.includes("/v1/enterprise/")
+    ) {
       announceUnauthorized();
     }
     return res;
@@ -1900,20 +1908,89 @@ export async function setSessionConnection(
 
 export interface SkillRow {
   name: string;
+  display_name?: string;
   description: string;
   instructions: string;
-  scope: "global" | "project";
-  source: string; // "local" | "uploaded"
+  scope: "global" | "project" | "enterprise";
+  source: string; // "local" | "uploaded" | "enterprise"
   enabled: boolean;
   path: string;
   files?: number; // bundled resources beyond SKILL.md (§6 — rich skills are visible)
+  // Enterprise rows: managed by the administrator, read-only in this UI.
+  managed?: boolean;
+  mandatory?: boolean;
+  version?: number;
+  updated_at?: string;
+  // A local row with the same name as an enterprise skill is shadowed by it.
+  effective?: boolean;
+  shadowed?: boolean;
 }
 
 export interface SessionSkillRow {
   name: string;
+  display_name?: string;
   description: string;
-  scope: "global" | "project";
+  scope: "global" | "project" | "enterprise" | "coworker";
   enabled: boolean; // false = muted for this session only
+}
+
+// -- Enterprise skill library (self-hosted backend) ----------------------------
+export interface EnterpriseUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: "admin" | "employee";
+  status?: string;
+}
+
+export interface EnterpriseSyncStatus {
+  // `skill_count` is the number the user downloaded, not the whole catalog.
+  skill_count: number;
+  available_count?: number;
+  installed?: string[];
+  revision: number | null;
+  catalog_revision?: number | null;
+  last_sync: number | null;
+  last_checked: number | null;
+  stale: boolean;
+  offline_grace_hours: number;
+  skills: string[];
+}
+
+export interface EnterpriseCatalogItem {
+  name: string;
+  display_name?: string;
+  description: string;
+  version: number;
+  sha256: string;
+  size_bytes: number;
+  updated_at?: string | null;
+  mandatory: boolean;
+  installed: boolean;
+  installed_version: number | null;
+  update_available: boolean;
+}
+
+export interface EnterpriseCatalog extends EnterpriseStatus {
+  catalog: EnterpriseCatalogItem[];
+  installed: string[];
+  removed?: string[];
+}
+
+export interface EnterpriseStatus {
+  ok?: boolean;
+  error?: string;
+  code?: string;
+  configured: boolean;
+  base_url: string;
+  logged_in: boolean;
+  user: EnterpriseUser | null;
+  expires_at?: number | null;
+  reachable?: boolean;
+  sync_error?: string;
+  catalog_error?: string;
+  sync: EnterpriseSyncStatus;
+  result?: Record<string, unknown>;
 }
 
 export interface SkillUploadPreview {
@@ -1921,6 +1998,7 @@ export interface SkillUploadPreview {
   error?: string;
   token?: string;
   name?: string;
+  display_name?: string;
   description?: string;
   instructions?: string;
   files?: string[];
@@ -1982,6 +2060,53 @@ export async function moveSkill(
   workspace?: string,
 ): Promise<{ ok: boolean; error?: string }> {
   const res = await fetch(skillUrl(`/${encodeURIComponent(name)}/move`), jsonPost({ scope, workspace }));
+  return res.json();
+}
+
+// -- Enterprise skill library ---------------------------------------------------
+const enterpriseUrl = (path = "") => `${httpBase()}/v1/enterprise${path}`;
+
+export async function getEnterpriseStatus(): Promise<EnterpriseStatus> {
+  const res = await fetch(enterpriseUrl("/status"));
+  return res.json();
+}
+
+export async function setEnterpriseConfig(baseUrl: string): Promise<EnterpriseStatus> {
+  const res = await fetch(enterpriseUrl("/config"), jsonPost({ base_url: baseUrl }, "PUT"));
+  return res.json();
+}
+
+export async function enterpriseLogin(
+  username: string,
+  password: string,
+): Promise<EnterpriseStatus> {
+  const res = await fetch(enterpriseUrl("/login"), jsonPost({ username, password }));
+  return res.json();
+}
+
+export async function enterpriseLogout(): Promise<EnterpriseStatus> {
+  const res = await fetch(enterpriseUrl("/logout"), jsonPost({}));
+  return res.json();
+}
+
+export async function syncEnterpriseSkills(): Promise<EnterpriseStatus> {
+  const res = await fetch(enterpriseUrl("/sync"), jsonPost({}));
+  return res.json();
+}
+
+/** Catalog metadata only — never downloads a skill archive. */
+export async function getEnterpriseCatalog(): Promise<EnterpriseCatalog> {
+  const res = await fetch(enterpriseUrl("/catalog"));
+  return res.json();
+}
+
+export async function installEnterpriseSkill(name: string): Promise<EnterpriseStatus> {
+  const res = await fetch(enterpriseUrl("/skills/install"), jsonPost({ name }));
+  return res.json();
+}
+
+export async function uninstallEnterpriseSkill(name: string): Promise<EnterpriseStatus> {
+  const res = await fetch(enterpriseUrl("/skills/uninstall"), jsonPost({ name }));
   return res.json();
 }
 
@@ -4077,6 +4202,37 @@ export function isCloudMode(): boolean {
   return appMode === "cloud";
 }
 
+// Self-hosted deployments configure an enterprise backend; when they do, the
+// OpenWorker Cloud sign-in UI is hidden (the backend's own login replaces it).
+// This is a self-hosted enterprise build: OpenWorker Cloud is not offered.
+// A deployment would have to explicitly return `cloud_ui: true` to show it.
+let cloudUiEnabled = false;
+
+export function setCloudUiEnabled(enabled: boolean): void {
+  cloudUiEnabled = enabled;
+}
+
+export function isCloudUiEnabled(): boolean {
+  return cloudUiEnabled;
+}
+
+// -- Deployment branding (name + version label) --------------------------------
+// The sidecar always answers /v1/branding: no enterprise backend -> 智诚工坊 /
+// 1.0; a configured backend -> its public branding with a local cache.
+export async function loadBranding(): Promise<Branding> {
+  try {
+    const response = await fetch(`${httpBase()}/v1/branding`);
+    if (!response.ok) return getBranding();
+    const data = await response.json();
+    const name = String(data?.name || "").trim() || DEFAULT_BRANDING.name;
+    const version = String(data?.version || "").trim() || DEFAULT_BRANDING.version;
+    setBranding({ name, version });
+  } catch {
+    // Keep the default/last known brand; branding is decorative.
+  }
+  return getBranding();
+}
+
 // Capability flags (spec §"Deployments and the UI"): features gate on NAMED
 // flags, not on the mode — a new deployment is a different capabilities
 // response, zero UI changes. `wallet` is the first flag migrated; the rest
@@ -4114,21 +4270,27 @@ export function setCloudBase(base: string): void {
 export async function getCapabilities(): Promise<{
   mode: AppMode;
   wallet: boolean;
+  cloud_ui: boolean;
   auth?: CloudAuthConfig;
   cloud?: { base: string };
+  enterprise?: EnterpriseStatus;
 }> {
   try {
     const r = await fetch(`${httpBase()}/v1/capabilities`);
     const d = await r.json();
     if (d.cloud?.base) setCloudBase(String(d.cloud.base));
+    const cloudUi = d.cloud_ui === true;
+    setCloudUiEnabled(cloudUi);
     return {
       mode: d.mode === "cloud" ? "cloud" : "desktop",
       wallet: d.wallet !== false, // absent (desktop sidecar) → has a wallet
+      cloud_ui: cloudUi,
       ...(d.auth ? { auth: d.auth as CloudAuthConfig } : {}),
       ...(d.cloud?.base ? { cloud: { base: String(d.cloud.base) } } : {}),
+      ...(d.enterprise ? { enterprise: d.enterprise as EnterpriseStatus } : {}),
     };
   } catch {
-    return { mode: "desktop", wallet: true }; // older sidecars have no endpoint
+    return { mode: "desktop", wallet: true, cloud_ui: false }; // older sidecars have no endpoint
   }
 }
 

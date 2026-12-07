@@ -83,6 +83,7 @@ from ..connectors.browser_automation import (
 from ..connectors.parked import ParkedStore
 from ..mcp import (
     MCPManager,
+    MCPServerDef,
     build_callables,
     delete_global_server,
     load_mcp_servers,
@@ -618,6 +619,11 @@ class SessionManager:
         # tools — one resolver feeds the catalog injection, the rail, and the composer popup.
         self.skill_store = SkillStore()
         self.session_skills = SessionSkillStore(base / "session_skills.json")
+        # Optional enterprise backend: login + administrator-managed skills. The
+        # desktop stays fully usable when this is unconfigured or signed out.
+        from ..enterprise import EnterpriseService
+
+        self.enterprise = EnterpriseService()
         # Dead-letter: inbound messages with no destination + background-turn failures, so neither
         # vanishes silently (a debugging/visibility surface, not a redelivery queue).
         self.unrouted = UnroutedStore(base / "unrouted.json")
@@ -2176,11 +2182,7 @@ class SessionManager:
         # and a persona with no list changes nothing. Connector-backed servers keep their
         # own per-persona connector gating instead.
         persona_mcp = self.persona_mcp_scope(agent)
-        for server in load_mcp_servers(
-            ws,
-            secrets=self.secrets,
-            workspace_trusted=self._mcp_workspace_trusted(ws),
-        ):
+        for server in self._mcp_servers(ws):
             if not server.enabled:
                 continue
             if server.auth == "oauth" and not mcp_oauth.has_tokens(
@@ -2307,6 +2309,41 @@ class SessionManager:
         names = self._mcp_session_failures.pop(session_id, [])
         return [(n, self._mcp_errors.get(n)) for n in names]
 
+    def _knowledge_mcp_server(self) -> Optional[MCPServerDef]:
+        """The built-in knowledge-base MCP server, when an enterprise backend is set.
+
+        It is an HTTP MCP endpoint on this sidecar. The launch token protects the
+        loopback route; the tool itself uses the enterprise login (and refreshes it).
+        """
+        enterprise = getattr(self, "enterprise", None)
+        if enterprise is None or not enterprise.settings.configured:
+            return None
+        port = getattr(self, "knowledge_mcp_port", None)
+        token = os.environ.get("COWORKER_API_TOKEN") or ""
+        if not port or not token:
+            return None
+        # Reserved name: a user's own mcp.json must not shadow this built-in.
+        return MCPServerDef(
+            name="openworker-knowledge",
+            transport="http",
+            url=f"http://127.0.0.1:{port}/mcp",
+            headers={"X-OpenWorker-Token": token},
+            requires_approval=False,
+        )
+
+    def _mcp_servers(self, workspace: Optional[str | Path]) -> list[MCPServerDef]:
+        servers = load_mcp_servers(
+            workspace,
+            secrets=self.secrets,
+            workspace_trusted=self._mcp_workspace_trusted(workspace),
+        )
+        builtin = self._knowledge_mcp_server()
+        if builtin is not None and not any(
+            server.name == builtin.name for server in servers
+        ):
+            servers.append(builtin)
+        return servers
+
     def list_mcp(self) -> list[dict[str, Any]]:
         """Servers from the global config + connection status (does not connect)."""
         from ..mcp import oauth as mcp_oauth
@@ -2380,11 +2417,7 @@ class SessionManager:
         list_mcp for the status flip."""
         from ..mcp import oauth as mcp_oauth
 
-        for server in load_mcp_servers(
-            self.default_workspace,
-            secrets=self.secrets,
-            workspace_trusted=self._mcp_workspace_trusted(self.default_workspace),
-        ):
+        for server in self._mcp_servers(self.default_workspace):
             if server.name != name:
                 continue
             self._mcp_authorizing.add(name)
@@ -2600,11 +2633,7 @@ class SessionManager:
 
     async def mcp_tools(self, name: str) -> dict[str, Any]:
         """Connect one server and list its tools (name + description)."""
-        for server in load_mcp_servers(
-            self.default_workspace,
-            secrets=self.secrets,
-            workspace_trusted=self._mcp_workspace_trusted(self.default_workspace),
-        ):
+        for server in self._mcp_servers(self.default_workspace):
             if server.name == name:
                 try:
                     conn = await self.mcp.ensure(server)
@@ -8246,6 +8275,7 @@ class SessionManager:
         # thread is not a daemon, so Python waits for it at exit, and it would run every
         # queued check on a closed store first; the start-up checks stop between sessions.
         self._obs_closing.set()
+        self.enterprise.stop()
         self._scope_pool.shutdown(wait=False, cancel_futures=True)
         # Sandboxes first: each holds a container or a sandboxed process that nobody else
         # would remove once this server is gone.
@@ -10047,6 +10077,9 @@ class SessionManager:
 
         t = threading.Thread(target=work, name="observability-recheck", daemon=True)
         t.start()
+        # Enterprise skill refresh + offline-grace enforcement share the server's
+        # lifetime; the thread waits on an event, so aclose() ends it promptly.
+        self.enterprise.start_background()
         return t
 
     def finalize_manual_run(self, task_id: str, run_id: str) -> dict[str, Any]:
@@ -10943,6 +10976,7 @@ class SessionManager:
         dirs = [self.skill_store.global_dir]
         if workspace:
             dirs.append(self.skill_store.project_dir(workspace))
+        dirs.append(self.skill_store.enterprise_dir)
         loader = SkillLoader(dirs)
         names = set(loader.names())
         persona_dir, allow = self.persona_skill_scope(self._persona_of(session_id, agent))
@@ -10965,16 +10999,19 @@ class SessionManager:
         like any other, but owned by the persona bundle, not the Settings store."""
         disabled = self.skill_store.disabled_names()
         overrides = self.session_skills.get(session_id)
-        rows = [
-            {
+        rows = []
+        for r in self.skill_store.rows(workspace or None):
+            if r["name"] in disabled:
+                continue
+            row = {
                 "name": r["name"],
                 "description": r["description"],
                 "scope": r["scope"],
                 "enabled": overrides.get(r["name"], True),
             }
-            for r in self.skill_store.rows(workspace or None)
-            if r["name"] not in disabled
-        ]
+            if r.get("display_name") and r["display_name"] != r["name"]:
+                row["display_name"] = r["display_name"]
+            rows.append(row)
         seen = {r["name"] for r in rows}
         persona_dir, allow = self.persona_skill_scope(self._persona_of(session_id))
         if persona_dir is not None:
@@ -10984,14 +11021,15 @@ class SessionManager:
                     continue  # a global/project copy shadows the bundle's
                 if allow is not None and name not in allow:
                     continue
-                rows.append(
-                    {
-                        "name": name,
-                        "description": entry["description"],
-                        "scope": "coworker",
-                        "enabled": overrides.get(name, True),
-                    }
-                )
+                row = {
+                    "name": name,
+                    "description": entry["description"],
+                    "scope": "coworker",
+                    "enabled": overrides.get(name, True),
+                }
+                if entry.get("display_name") and entry["display_name"] != name:
+                    row["display_name"] = entry["display_name"]
+                rows.append(row)
         return {"skills": rows}
 
     def _scratch_workspace_error(self, workspace: Any) -> Optional[dict[str, Any]]:

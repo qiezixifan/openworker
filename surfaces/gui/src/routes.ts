@@ -22,6 +22,8 @@ const TAB_BY_SLUG: Record<string, string> = {
   general: "appearance",
   voice: "voice",
   account: "account",
+  // The old enterprise tab is now the Account page.
+  enterprise: "account",
   models: "models",
   context: "context",
   skills: "skills",

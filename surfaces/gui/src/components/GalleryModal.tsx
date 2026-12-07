@@ -6,6 +6,7 @@ import {
   getCloudGalleryDetail,
   getCloudStatus,
   getPersonas,
+  isCloudUiEnabled,
   installPersona,
   type CloudStatus,
   type GalleryDetail,
@@ -406,7 +407,7 @@ export function GalleryModal({
                 </div>
               ))}
             </div>
-          ) : cloud && !cloud.signed_in ? (
+          ) : isCloudUiEnabled() && cloud && !cloud.signed_in ? (
             <div className={CARD + " p-5 flex items-center gap-4"} data-testid="gallery-signin">
               <div className="min-w-0 flex-1">
                 <div className="font-semibold text-body mb-1">{t("gallery.signin_title")}</div>

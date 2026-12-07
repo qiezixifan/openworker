@@ -28,6 +28,7 @@ import {
   deleteSession,
   getAllSessions,
   getCapabilities,
+  loadBranding,
   getCloudMachines,
   getMachines,
   isCloudMode,
@@ -79,7 +80,8 @@ import { addTurnUsage, emptyUsage, teamUsage, usageFromMessages } from "./usage"
 import { canonicalModel, canonicalModels, coworkerModels } from "./modelNames";
 import { streamMode } from "./streamGate";
 import { InboxItemCard, approvalItemFromParked } from "./components/InboxItemCard";
-import { isTauri, macosMajor, platformOS, startWindowDrag } from "./tauri";
+import { isTauri, macosMajor, platformOS, setWindowTitle, startWindowDrag } from "./tauri";
+import { useBranding } from "./branding";
 import { Icon } from "./components/Icon";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingBlock, Transcript } from "./components/Transcript";
@@ -227,6 +229,15 @@ function fallbackWorkspace(current: string | null, projects: RecentWorkspace[]):
 
 export function App() {
   const { t } = useTranslation();
+  const brand = useBranding();
+  useEffect(() => {
+    setWindowTitle?.(brand.name);
+  }, [brand.name]);
+  useEffect(() => {
+    const refresh = () => void loadBranding?.();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
   const [workspace, setWorkspace] = useState<string | null>(null);
   const [branch, setBranch] = useState<string | null>(null);
   // UX-029: the active session runs in a temporary folder (never show its raw path —
@@ -774,6 +785,7 @@ export function App() {
           // Deployment mode before anything renders post-boot: the same bundle
           // serves desktop and cloud; the backend says which one this is.
           const caps = await getCapabilities();
+          void loadBranding?.();
           if (cancelled) return;
           setAppMode(caps.mode);
           setWalletAvailable(caps.wallet);
@@ -2112,7 +2124,7 @@ export function App() {
         {overlay && (
           <div className="titlebar-drag" data-tauri-drag-region>
             <span className="titlebar-brand brand-wordmark">
-              <Icon name="logo" size={13} className="mark" /> OpenWorker<span className="beta-tag">beta</span>
+              <Icon name="logo" size={13} className="mark" /> {brand.name}<span className="beta-tag">{brand.version}</span>
             </span>
           </div>
         )}
@@ -2128,7 +2140,7 @@ export function App() {
         </div>
         <div className="boot-text">
           {resumedExisting ? t("boot.restoring") : t("boot.starting")}
-          <span className="beta-tag">beta</span>
+          <span className="beta-tag">{brand.version}</span>
         </div>
       </div>
     );
@@ -2253,6 +2265,7 @@ export function App() {
         onArchiveSession={toggleArchived}
         onTogglePin={togglePinned}
         onManage={() => openSettings("appearance")}
+        onOpenAccount={() => openSettings("account")}
         onOpenPersona={(id) => {
           openPersona(id, "session");
         }}
