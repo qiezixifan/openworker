@@ -10,7 +10,12 @@ export const isTauri = (): boolean =>
 export const setWindowTitle = (title: string): void => {
   if (typeof document !== "undefined") document.title = title;
   try {
-    (globalThis as any).__TAURI__?.window?.getCurrentWindow?.()?.setTitle?.(title);
+    const tauri = (globalThis as any).__TAURI__;
+    if (tauri?.core?.invoke) {
+      void tauri.core.invoke("set_window_title", { title }).catch(() => {});
+    } else {
+      tauri?.window?.getCurrentWindow?.()?.setTitle?.(title);
+    }
   } catch {
     // Browser or an older shell: document.title above is enough.
   }
