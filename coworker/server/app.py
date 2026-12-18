@@ -3073,6 +3073,40 @@ def create_app(manager: SessionManager) -> FastAPI:
         # Every shadow check of the chosen reviewer as a readable CSV; returns its path.
         return manager.export_shadow_csv()
 
+    # -- chat-history export / import (Settings ▸ 历史记录) ----------------------
+    @app.get("/v1/history/export")
+    def history_export() -> Response:
+        from ..history_bundle import export_bundle
+
+        try:
+            data = export_bundle(manager.session_store.base)
+        except Exception as exc:  # noqa: BLE001 - surface a readable JSON error
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return Response(
+            content=data,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": 'attachment; filename="openworker-history.zip"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.post("/v1/history/import")
+    async def history_import(request: Request, overwrite: bool = False) -> dict[str, Any]:
+        from ..history_bundle import HistoryBundleError, MAX_IMPORT_BYTES, import_bundle
+
+        data = await request.body()
+        if len(data) > MAX_IMPORT_BYTES:
+            return {"ok": False, "error": "历史压缩包过大。"}
+        try:
+            result = import_bundle(data, manager.session_store.base, overwrite=overwrite)
+        except HistoryBundleError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("history import failed")
+            return {"ok": False, "error": f"导入失败：{exc}"}
+        return {"ok": True, **result}
+
     @app.post("/v1/settings/pdf")
     def settings_set_pdf(body: dict) -> dict[str, Any]:
         # Token savings (owner ask, 2026-07-17): fallback mode for models without native

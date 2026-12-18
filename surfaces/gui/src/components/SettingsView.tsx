@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getI18n, Trans, useTranslation } from "react-i18next";
 import { getStoredLanguage, setLanguage as setI18nLanguage, type Lang } from "../i18n";
 import {
@@ -20,6 +20,8 @@ import {
   setAutoApproveReviewerKey,
   getShadowSummary,
   exportShadowResults,
+  downloadHistoryBundle,
+  importHistoryBundle,
   type ReviewerChoice,
   type ShadowSummary,
   setCompactionSettings,
@@ -262,11 +264,8 @@ const SET_GROUPS: { name: string; nameKey?: string; scope: "app" | "machine" | "
     scope: "machine",
     tabs: [
       { key: "models", label: "Models & Keys", labelKey: "settings.tab.models", icon: "code" },
-      { key: "connectors", label: "Connectors", labelKey: "nav.connectors", icon: "plug" },
       { key: "customization", label: "Customization", labelKey: "settings.tab.customization", icon: "sliders" },
       { key: "context", label: "Context optimization", labelKey: "settings.tab.context", icon: "refresh" },
-      { key: "skills", label: "Skills", labelKey: "settings.tab.skills", icon: "book" },
-      { key: "memory", label: "Memory", labelKey: "settings.tab.memory", icon: "archive" },
       { key: "sandbox", label: "Sandbox", labelKey: "settingsx.tab.sandbox", icon: "shield" },
       { key: "observability", label: "Observability", labelKey: "settingsx.tab.observability", icon: "audit" },
       { key: "personas", label: "Coworkers", labelKey: "settings.tab.personas", icon: "sparkle" },
@@ -282,13 +281,18 @@ const SET_GROUPS: { name: string; nameKey?: string; scope: "app" | "machine" | "
 
 export function SettingsView({
   initialTab,
+  standalone = false,
   onOpenPersona,
   onCreateSkill,
   onAskWorker,
   onBack,
   onSandboxProviderChanged,
+  onHistoryImported,
 }: {
   initialTab?: SetTab;
+  // Rendered as a first-class page (Skills / Memory / Connectors opened from the
+  // sidebar): no settings sub-nav, no settings hash reflection.
+  standalone?: boolean;
   // Sandbox: the provider changed and the server dropped these sessions' engines; the
   // app reconnects the one on screen so it is rebuilt (or refused) under the new rule.
   onSandboxProviderChanged?: (sessionIds: string[]) => void;
@@ -301,6 +305,8 @@ export function SettingsView({
   onCreateSkill?: (description: string, machineId?: string | null) => void;
   // Memory's remote CTA: start a conversation ON that machine to change its memory.
   onAskWorker?: (machineId: string) => void;
+  // History import merged sessions into this machine's session store.
+  onHistoryImported?: () => void;
 }) {
   const { t } = useTranslation();
   // Personas is flag-gated (hidden for launch) — filter the tab AND coerce a stale
@@ -377,10 +383,14 @@ export function SettingsView({
 
   // The open page (and its machine scope) rides the URL — #/settings/{page},
   // bookmarkable. App pages carry no scope; the fleet page is outside it.
-  const machineScoped = SET_GROUPS[1].tabs.some((tb) => tb.key === tab);
+  const machineScoped =
+    tab === "skills" ||
+    tab === "memory" ||
+    tab === "connectors" ||
+    SET_GROUPS[1].tabs.some((tb) => tb.key === tab);
   useEffect(() => {
-    reflectSettings(tab, machineScoped ? scopeId || null : null);
-  }, [tab, scopeId, machineScoped]);
+    if (!standalone) reflectSettings(tab, machineScoped ? scopeId || null : null);
+  }, [tab, scopeId, machineScoped, standalone]);
 
   // The nav lives in the app's left column (App mounts #settings-rail in place of the
   // session sidebar while Settings is open) — rendered there through a portal so this
@@ -467,12 +477,65 @@ export function SettingsView({
 
   return (
     <main className="flex-1 min-w-0 flex bg-paper">
-      {railSlot ? createPortal(nav, railSlot) : nav}
+      {standalone ? null : railSlot ? createPortal(nav, railSlot) : nav}
 
       <div className="flex-1 min-w-0 overflow-y-auto hairline-scroll">
         <div className="max-w-3xl mx-auto px-7 py-6">
+          {standalone && (
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <div className="flex items-center gap-2">
+                <button
+                  className="flex items-center gap-2 px-2 py-1.5 rounded-[7px] text-ui text-muted hover:text-ink hover:bg-chromeHover text-left"
+                  onClick={() => onBack?.()}
+                  data-testid="library-back"
+                >
+                  <Icon name="arrowLeft" size={15} /> {t("settingsx.back_to_app")}
+                </button>
+                {initialTab === "connectors" && (tab === "slack" || tab === "github") && (
+                  <button
+                    className="flex items-center gap-2 px-2 py-1.5 rounded-[7px] text-ui text-muted hover:text-ink hover:bg-chromeHover text-left"
+                    onClick={() => {
+                      setManageDetail(null);
+                      setTab("connectors");
+                    }}
+                    data-testid="connectors-back"
+                  >
+                    <Icon name="arrowLeft" size={15} /> {t("nav.connectors")}
+                  </button>
+                )}
+              </div>
+              {machineScoped && machines.length > 0 && (
+                <select
+                  className="max-w-[180px] truncate text-label px-2 py-1 rounded-md border border-line bg-paper text-ink outline-none"
+                  value={scopeId}
+                  onChange={(e) => setScopeId(e.target.value)}
+                  aria-label={t("settingsx.machine_scope_aria")}
+                >
+                  {!isCloudMode() && <option value="">{t("settingsx.this_mac_option")}</option>}
+                  {machines
+                    .filter((m) => m.origin !== "cloud")
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        ⌂ {m.name}
+                      </option>
+                    ))}
+                  {machines.some((m) => m.origin === "cloud") && (
+                    <optgroup label={t("settingsx.openworker_cloud")}>
+                      {machines
+                        .filter((m) => m.origin === "cloud")
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            ⌂ {m.name}
+                          </option>
+                        ))}
+                    </optgroup>
+                  )}
+                </select>
+              )}
+            </div>
+          )}
           {tab === "appearance" ? (
-            <AppearanceSection />
+            <AppearanceSection onHistoryImported={onHistoryImported} />
           ) : tab === "account" ? (
             <AccountSection />
           ) : tab === "models" ? (
@@ -919,7 +982,7 @@ function HostedAccountCards() {
 }
 
 // -- Appearance + app behaviour ------------------------------------------------
-function AppearanceSection() {
+function AppearanceSection({ onHistoryImported }: { onHistoryImported?: () => void }) {
   const { t } = useTranslation();
   const [theme, setTheme] = useThemePref();
   const [textSize, setTextSizePref] = useTextSize();
@@ -1014,6 +1077,8 @@ function AppearanceSection() {
 
       <TrustedWorkspacesCard />
 
+      <HistoryTransferCard onImported={onHistoryImported} />
+
       {desktop && (
         <div className={CARD + " p-4"}>
           <div className={FIELD_LABEL + " mb-2.5"}>{t("settings.always_on")}</div>
@@ -1048,6 +1113,101 @@ function AppearanceSection() {
         <div className={FIELD_HELP}>{t("settings.run_setup_help")}</div>
       </div>
     </section>
+  );
+}
+
+function HistoryTransferCard({ onImported }: { onImported?: () => void }) {
+  const { t } = useTranslation();
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [overwrite, setOverwrite] = useState(false);
+  const [busy, setBusy] = useState<"export" | "import" | null>(null);
+  const [status, setStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+
+  const doExport = async () => {
+    setBusy("export");
+    setStatus(null);
+    const res = await downloadHistoryBundle();
+    setBusy(null);
+    setStatus(
+      res.ok
+        ? { tone: "ok", text: t("settings.history_exported") }
+        : { tone: "error", text: res.error || t("settings.history_transfer_failed") },
+    );
+  };
+
+  const onPick = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!window.confirm(t("settings.history_import_confirm"))) return;
+    setBusy("import");
+    setStatus(null);
+    const res = await importHistoryBundle(file, { overwrite });
+    setBusy(null);
+    if (res.ok) {
+      setStatus({
+        tone: "ok",
+        text: t("settings.history_imported", {
+          added: res.added ?? 0,
+          replaced: res.replaced ?? 0,
+          skipped: res.skipped ?? 0,
+        }),
+      });
+      onImported?.();
+    } else {
+      setStatus({ tone: "error", text: res.error || t("settings.history_transfer_failed") });
+    }
+  };
+
+  return (
+    <div className={CARD + " p-4 mb-4"} data-testid="history-transfer-card">
+      <div className={FIELD_LABEL}>{t("settings.history_title")}</div>
+      <div className={FIELD_HELP}>{t("settings.history_sub")}</div>
+      <label className="flex items-start gap-2 text-ui text-ink cursor-pointer mt-3">
+        <input
+          type="checkbox"
+          className="mt-1"
+          checked={overwrite}
+          onChange={(e) => setOverwrite(e.target.checked)}
+          data-testid="history-overwrite"
+        />
+        <span>{t("settings.history_overwrite")}</span>
+      </label>
+      <div className="flex items-center gap-2 mt-3 flex-wrap">
+        <button
+          className={BTN_BORDERED}
+          onClick={() => void doExport()}
+          disabled={busy !== null}
+          data-testid="history-export"
+        >
+          {busy === "export" ? t("settings.history_exporting") : t("settings.history_export")}
+        </button>
+        <button
+          className={BTN_ACCENT}
+          onClick={() => fileRef.current?.click()}
+          disabled={busy !== null}
+          data-testid="history-import"
+        >
+          {busy === "import" ? t("settings.history_importing") : t("settings.history_import")}
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".zip,application/zip"
+          className="hidden"
+          onChange={(e) => void onPick(e)}
+          data-testid="history-file"
+        />
+      </div>
+      {status && (
+        <div
+          className={"text-ui mt-3 " + (status.tone === "error" ? "text-danger" : "text-muted")}
+          data-testid="history-status"
+        >
+          {status.text}
+        </div>
+      )}
+    </div>
   );
 }
 

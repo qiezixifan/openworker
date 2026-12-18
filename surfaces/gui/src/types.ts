@@ -355,6 +355,8 @@ export type Item =
       tone: "info" | "warn";
       text: string;
       retriable?: boolean;
+      // Render as a quiet collapsed disclosure (e.g. the context-compacted marker).
+      collapsible?: boolean;
       // `title` switches the one-line status notice to a block: a heading plus
       // blank-line-separated paragraphs, left-aligned. Used for the Auto-Approve
       // banner, which is prose rather than a status line.

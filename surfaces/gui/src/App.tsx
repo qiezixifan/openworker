@@ -62,7 +62,6 @@ import type {
   SessionInfo,
   SessionUsage,
   ContextInfo,
-  TodoItem,
   WsEvent,
 } from "./types";
 import {
@@ -75,7 +74,8 @@ import {
 } from "./routes";
 import { fullPersonaName, isProjectScoped } from "./personaScope";
 import { baseName } from "./paths";
-import { itemsFromMessages } from "./itemsFromMessages";
+import { compactedText, itemsFromMessages, localizeModeNotice, modelSwitchText } from "./itemsFromMessages";
+import { todoFromItems } from "./todoFromItems";
 import { addTurnUsage, emptyUsage, teamUsage, usageFromMessages } from "./usage";
 import { canonicalModel, canonicalModels, coworkerModels } from "./modelNames";
 import { streamMode } from "./streamGate";
@@ -152,23 +152,6 @@ const CODE_SUGGESTION_KEYS = [
 
 // Tools whose success means a new/changed file should show up under Artifacts right away.
 const FILE_WRITE_TOOLS = new Set(["write_file", "apply_patch", "apply_unified_diff", "replace_in_file"]);
-
-// Models sometimes pass todo items as bare strings instead of {content, status} objects (the
-// backend tool normalizes them the same way; the GUI reads the raw proposal args, so mirror it).
-function normalizeTodos(raw: unknown): TodoItem[] {
-  if (!Array.isArray(raw)) return [];
-  const statuses = new Set(["pending", "in_progress", "done"]);
-  return raw.map((entry: any) => {
-    if (entry && typeof entry === "object") {
-      const status = entry.status === "completed" ? "done" : entry.status; // common model alias
-      return {
-        content: String(entry.content ?? ""),
-        status: statuses.has(status) ? status : "pending",
-      };
-    }
-    return { content: String(entry ?? ""), status: "pending" as const };
-  });
-}
 
 // Fallback used only before the persona list loads (the in-component gatesWorkspace
 // consults the real persona's requires_folder once available).
@@ -306,6 +289,9 @@ export function App() {
   // multi-second silent stall mid-turn.
   const [compacting, setCompacting] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
+  // The plan is derived from the transcript (latest todo_write), not separate live state:
+  // replay, reconnect and session switches all restore it automatically.
+  const todo = useMemo(() => todoFromItems(items), [items]);
   const [streaming, setStreamingState] = useState("");
   // Ref mirror of `streaming`: the WS handler closure is built once per socket and can't read
   // fresh state — the interrupted/error flush below needs the live buffer at event time.
@@ -329,7 +315,6 @@ export function App() {
     reasoningRef.current = value;
     setReasoningStreamState(value);
   };
-  const [todo, setTodo] = useState<TodoItem[]>([]);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [projects, setProjects] = useState<RecentWorkspace[]>([]);
   const [sessionId, setSessionId] = useState<string>(newId());
@@ -403,6 +388,12 @@ export function App() {
     setSettingsTab(tab);
     setSurface("settings");
   };
+  // Skills / Memory / Connectors are first-class pages opened from the sidebar's
+  // New-session block; they reuse SettingsView's content without its sub-nav.
+  const openLibrary = (tab: "skills" | "memory" | "connectors") => {
+    setSettingsTab(tab);
+    setSurface(tab);
+  };
   // Whether the default model's provider is actually configured (any provider). Drives the
   // composer's "No model connected" chip. Default true so we don't flash the chip before settings
   // load; corrected by loadSettings.
@@ -417,7 +408,7 @@ export function App() {
   // OPE-238: Activity opened on one tool call's audit rows (unset = all activity).
   const [auditCallId, setAuditCallId] = useState<string | undefined>(undefined);
   const [surface, setSurface] = useState<
-    "session" | "scheduled" | "audit" | "inbox" | "persona" | "settings"
+    "session" | "scheduled" | "audit" | "inbox" | "persona" | "settings" | "skills" | "memory" | "connectors"
   >("session");
   // The active session rides the URL (#/s/{id}) so refresh and bookmarks
   // come back here. Deep-link intent (approve) wins until consumed, and the
@@ -794,6 +785,12 @@ export function App() {
           // approval surface before anything else grabs attention. Otherwise
           // a #/settings/{page} link opens Settings on that page.
           if (hasPendingApproval()) openSettings("machines");
+          else if (
+            initialSettingsTab === "skills" ||
+            initialSettingsTab === "memory" ||
+            initialSettingsTab === "connectors"
+          )
+            openLibrary(initialSettingsTab);
           else if (initialSettingsTab) openSettings(initialSettingsTab as SetTab);
           else if (initialActivityTab) {
             setAuditCallId(undefined);
@@ -1117,8 +1114,6 @@ export function App() {
           break;
         }
         case "tool_proposed":
-          if (d.name === "todo_write" && (d.arguments?.todos || d.arguments?.items))
-            setTodo(normalizeTodos(d.arguments.todos ?? d.arguments.items));
           setItems((p) => [
             ...p,
             { kind: "tool", id: newId(), name: d.name, args: d.arguments, status: "…", ...(d.tool_call_id ? { callId: String(d.tool_call_id) } : {}) },
@@ -1208,7 +1203,7 @@ export function App() {
           // composer's mode chip.
           if (d.reviewer_paused) {
             setReviewerPaused(true);
-            setItems((p) => [...p, { kind: "notice", tone: "info", text: String(d.reviewer_paused) }]);
+            setItems((p) => [...p, { kind: "notice", tone: "info", text: localizeModeNotice(undefined, String(d.reviewer_paused)).text }]);
           }
           // Refresh the right rail when something it shows may have changed: browser state, or a
           // file write that should appear under Artifacts immediately (not only after the turn).
@@ -1222,7 +1217,7 @@ export function App() {
           // OPE-171: the reply kept hitting the output-token limit with no action; the
           // engine stopped rather than report a cut-off reply as the answer.
           else if (d.status === "truncated")
-            setItems((p) => [...p, { kind: "notice", tone: "warn", text: d.text || t("app.notice.truncated") }]);
+            setItems((p) => [...p, { kind: "notice", tone: "warn", text: t("app.notice.truncated") }]);
           break;
         case "export_notice":
           // OB-6: the company's policy sends this machine's content somewhere; a new session
@@ -1233,10 +1228,13 @@ export function App() {
           if (["interactive", "auto-approve", "bypass-approvals", "plan", "discuss", "custom"].includes(d.mode)) setMode(d.mode);
           // Server-authored + persisted (owner ruling 2026-08-24): the Auto-Approve
           // explainer once per session ever, one-line markers for later switches.
-          setItems((p) => [
-            ...p,
-            { kind: "notice", tone: "info", ...(d.title ? { title: d.title } : {}), text: d.text || "" },
-          ]);
+          {
+            const n = localizeModeNotice(d.title, d.text);
+            setItems((p) => [
+              ...p,
+              { kind: "notice", tone: "info", ...(n.title ? { title: n.title } : {}), text: n.text },
+            ]);
+          }
           break;
         case "model_changed":
           // Mid-session switch (server-applied): update the header fact and drop the
@@ -1247,7 +1245,7 @@ export function App() {
             autoSwitchedRef.current = null;
             break;
           }
-          setItems((p) => [...p, { kind: "notice", tone: "info", text: d.text || t("app.notice.model_switched") }]);
+          setItems((p) => [...p, { kind: "notice", tone: "info", text: modelSwitchText(d.text) }]);
           break;
         case "memory_saved":
           // §5.1 save notice — inline in the transcript, where the user is already
@@ -1271,7 +1269,7 @@ export function App() {
           // OPE-171: a reply cut off at the output limit with no tool call — the engine
           // nudged the model and is going round again; one quiet line so the pause and
           // the extra model call are explained.
-          setItems((p) => [...p, { kind: "notice", tone: "info", text: d.text || t("app.notice.continuation") }]);
+          setItems((p) => [...p, { kind: "notice", tone: "info", text: t("app.notice.continuation") }]);
           break;
         case "compacting":
           setCompacting(true);
@@ -1279,7 +1277,7 @@ export function App() {
         case "compacted":
           // Auto-compaction marker (OPE-27): outbound-only — the transcript stays intact,
           // this divider just shows where the model's memory was summarized.
-          setItems((p) => [...p, { kind: "notice", tone: "info", text: d.text || t("app.notice.context_compacted") }]);
+          setItems((p) => [...p, { kind: "notice", tone: "info", text: compactedText(d.text), collapsible: true }]);
           break;
         case "interrupted":
           flushPartialStream();
@@ -1650,7 +1648,6 @@ export function App() {
     setItems([]);
     setUsage(emptyUsage());
     setStreaming("");
-    setTodo([]);
     setRunning(false);
     // "New session" under a browsed persona switches to it (expand≠switch: the header alone
     // doesn't switch; this explicit action does).
@@ -1831,7 +1828,6 @@ export function App() {
   };
   const selectSession = async (id: string, ws: string, ag: string) => {
     setSurface("session"); // selecting a conversation always returns to the conversation view
-    setTodo([]);
     setStreaming("");
     setRunning(false);
     if (ag) setAgent(ag);
@@ -1899,7 +1895,6 @@ export function App() {
     setItems([]);
     setUsage(emptyUsage());
     setStreaming("");
-    setTodo([]);
     setRunning(false);
 
     // The live workspace is only a valid fallback for a gated persona if it came from
@@ -1956,7 +1951,6 @@ export function App() {
     setItems([]);
     setUsage(emptyUsage());
     setStreaming("");
-    setTodo([]);
     setSessionId(newId());
     getRecentWorkspaces().then(setProjects).catch(() => {});
   };
@@ -1969,7 +1963,6 @@ export function App() {
     setItems([]);
     setUsage(emptyUsage());
     setStreaming("");
-    setTodo([]);
     setRunning(false);
     if (target !== agent) setAgent(target);
     setWorkspace(null);
@@ -1994,8 +1987,7 @@ export function App() {
       setItems([]);
       setUsage(emptyUsage());
       setStreaming("");
-      setTodo([]);
-      setRunning(false);
+        setRunning(false);
       setSessionId(newId());
     }
   };
@@ -2007,8 +1999,7 @@ export function App() {
       setItems([]);
       setUsage(emptyUsage());
       setStreaming("");
-      setTodo([]);
-      setRunning(false);
+        setRunning(false);
       setSessionId(newId());
     }
   };
@@ -2274,7 +2265,9 @@ export function App() {
           setScheduledOpenId(id);
           setSurface("scheduled");
         }}
-        onOpenIntegrations={() => openSettings("connectors")}
+        onOpenIntegrations={() => openLibrary("connectors")}
+        onOpenSkills={() => openLibrary("skills")}
+        onOpenMemory={() => openLibrary("memory")}
         onOpenAudit={() => {
           setAuditCallId(undefined);
           setActivityTab("log");
@@ -2282,7 +2275,9 @@ export function App() {
         }}
         onOpenInbox={() => setSurface("inbox")}
         scheduledActive={surface === "scheduled"}
-        integrationsActive={surface === "settings" && settingsTab === "connectors"}
+        integrationsActive={surface === "connectors"}
+        skillsActive={surface === "skills"}
+        memoryActive={surface === "memory"}
         auditActive={surface === "audit"}
         inboxActive={surface === "inbox"}
         collapsed={navCollapsed}
@@ -2296,17 +2291,21 @@ export function App() {
           onRunNow={runTaskNow}
           initialOpenId={scheduledOpenId}
         />
-      ) : surface === "settings" ? (
+      ) : surface === "settings" || surface === "skills" || surface === "memory" || surface === "connectors" ? (
         <SettingsView
-          key={settingsTab}
-          initialTab={settingsTab}
+          key={surface === "settings" ? settingsTab : surface}
+          initialTab={surface === "settings" ? settingsTab : (surface as SetTab)}
+          standalone={surface !== "settings"}
           onBack={() => setSurface("session")}
+          onHistoryImported={() => refreshSessions()}
           onSandboxProviderChanged={(ids) => {
             // The session on screen was built under the old sandbox rule: reconnect, so
             // the server rebuilds it under the new one (or refuses it with the reason).
             if (ids.includes(sessionId)) setConnectNonce((n) => n + 1);
           }}
-          onOpenPersona={(id, machineId) => openPersona(id, "settings", machineId)}
+          onOpenPersona={(id, machineId) =>
+            openPersona(id, surface === "settings" ? "settings" : "session", machineId)
+          }
           onAskWorker={(machineId) => {
             // Memory's remote CTA: the conversation IS the edit surface — a
             // fresh draft on that machine, prompt started.
@@ -2343,7 +2342,7 @@ export function App() {
             personaViewReturn === "settings" ? openSettings("personas")
               : personaViewReturn === "activity" ? setSurface("audit") : setSurface("session")
           }
-          onOpenIntegrations={() => openSettings("connectors")}
+          onOpenIntegrations={() => openLibrary("connectors")}
         />
       ) : (
       <div className={"main" + (surface === "session" && agent !== "chat" && !railHidden ? " rail-open" : "")}>
@@ -2528,7 +2527,7 @@ export function App() {
                     onApprove={approve}
                     running={running}
                     onRetry={retry}
-                    onOpenConnectors={() => openSettings("connectors")}
+                    onOpenConnectors={() => openLibrary("connectors")}
                     onAllowAnyway={allowAnyway}
                     onOpenAudit={(callId) => {
                       // OPE-238: an item of "changes made without asking" → its audit rows.
@@ -2718,7 +2717,7 @@ export function App() {
               }
               anyModelReady={machine ? (machineSettings?.any_model_ready ?? true) : anyModelReady}
               onConnectModel={openModelSetup}
-              onOpenMemory={() => openSettings("memory")}
+              onOpenMemory={() => openLibrary("memory")}
               onConfigureVoiceInput={() => openSettings("voice")}
               onSend={send}
               onInterrupt={interrupt}
@@ -2763,7 +2762,7 @@ export function App() {
                   <ConnectorRequestCard
                     item={pendingConnReq}
                     onRespond={respondConnector}
-                    onOpenConnectors={() => openSettings("connectors")}
+                    onOpenConnectors={() => openLibrary("connectors")}
                   />
                 ) : !unattended && pendingDirReq?.kind === "dirreq" ? (
                   <DirectoryRequestCard item={pendingDirReq} onRespond={respondDirectory} />
@@ -2843,7 +2842,7 @@ export function App() {
             branch={branch}
             scratchPrimary={tempWorkspace || !isProjectScoped(personaOf(agent))}
             openAccessKey={accessKey}
-            onOpenIntegrations={() => openSettings("connectors")}
+            onOpenIntegrations={() => openLibrary("connectors")}
             context={contextInfo}
             sessionUsage={usage}
             traceRows={traceIndex}

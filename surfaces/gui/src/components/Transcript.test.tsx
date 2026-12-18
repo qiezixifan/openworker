@@ -420,3 +420,54 @@ describe("mode notice", () => {
     expect(document.getElementById("msg-m1")?.textContent).toContain("hi");
   });
 });
+
+describe("folded status notices", () => {
+  it("renders a collapsible notice as a collapsed disclosure carrying the full text", () => {
+    render(
+      <Transcript
+        items={[
+          {
+            kind: "notice",
+            tone: "info",
+            text: "Context compacted — earlier turns were summarized",
+            collapsible: true,
+          },
+        ]}
+        running={false}
+        onApprove={() => {}}
+      />,
+    );
+    const fold = screen.getByTestId("notice-fold");
+    expect(fold.tagName).toBe("DETAILS");
+    expect(fold.hasAttribute("open")).toBe(false);
+    expect(fold.textContent).toContain("Context compacted — earlier turns were summarized");
+  });
+});
+
+describe("compaction stays inside the step group", () => {
+  it("stacks the compaction marker into the step-group summary and renders it inside when expanded", () => {
+    const items: Item[] = [
+      { kind: "user", text: "do the task" },
+      { kind: "tool", id: "t1", name: "read_file", args: { path: "a.md" }, status: "ok" },
+      {
+        kind: "notice",
+        tone: "info",
+        text: "Context compacted — earlier turns were summarized",
+        collapsible: true,
+      },
+      { kind: "tool", id: "t2", name: "read_file", args: { path: "b.md" }, status: "ok" },
+      { kind: "assistant", text: "Done." },
+    ];
+    const { container } = render(<Transcript items={items} onApprove={vi.fn()} />);
+    // One combined group, not a separate "Context compacted" row between step groups.
+    expect(screen.queryByTestId("notice-fold")).toBeNull();
+    const summary = container.querySelector("summary.stepgroup-head")!;
+    expect(summary.textContent).toContain("2 steps");
+    expect(summary.textContent).toContain("Context compacted");
+    expect(screen.getAllByText(/Context compacted/).length).toBe(1);
+    fireEvent.click(summary);
+    expect(screen.getByTestId("turn-note").textContent).toContain(
+      "Context compacted — earlier turns were summarized",
+    );
+  });
+});

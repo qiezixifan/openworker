@@ -378,8 +378,9 @@ body {
 /* transcript */
 /* Conversation column — mock's `max-w-3xl mx-auto space-y-5` (the px-6/py-6 gutter is supplied by
    .main-scroll). The user bubble is restyled inline with Tailwind utilities on the element. */
-.transcript { max-width: 768px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
-.bubble-assistant { font-size: var(--fs-body); line-height: 1.6; white-space: pre-wrap; }
+.transcript { max-width: 768px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.bubble-user { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.bubble-assistant { font-size: var(--fs-body); line-height: 1.6; white-space: pre-wrap; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .bubble-assistant .who { font-size: var(--fs-label); font-weight: 500; color: var(--faint); margin-bottom: 4px; opacity: 0; transition: opacity .12s; }
 .bubble-assistant:hover .who, .bubble-assistant:focus-within .who { opacity: 1; }  /* UX-048: metadata on request */
 
@@ -459,6 +460,14 @@ body {
 .tool .status.denied, .tool .status.error { color: var(--accent); }
 
 .notice { font-size: var(--fs-ui); color: var(--muted); text-align: center; }
+/* Folded status notices (e.g. "Context compacted"): quiet, collapsed by default. */
+.notice-fold { font-size: var(--fs-ui); color: var(--muted); }
+.notice-fold > summary { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; list-style: none; user-select: none; }
+.notice-fold > summary::-webkit-details-marker { display: none; }
+.notice-fold > summary:hover { color: var(--ink); }
+.notice-fold > summary .ico { transition: transform .12s ease; }
+.notice-fold[open] > summary .ico { transform: rotate(90deg); }
+.notice-fold-body { margin-top: 5px; padding-left: 17px; font-size: var(--fs-meta); color: var(--faint); }
 /* Session socket dropped (machine link or local sidecar): a quiet strip above the composer
    while the client retries — the composer itself is disabled, this says why. */
 .reconnecting-strip {
@@ -691,11 +700,16 @@ button.btn.danger { color: var(--accent); }
 
 .approval-inline {
   display: inline-flex; align-items: center; gap: 7px; align-self: flex-start;
+  flex-wrap: wrap; max-width: 100%; min-width: 0;
   color: var(--muted); font-size: var(--fs-ui); background: var(--panel);
-  border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 14px; padding: 6px 10px;
 }
-.approval-inline .status { color: var(--ok); }
-.approval-inline .dim { color: var(--faint); }
+.approval-inline .status { color: var(--ok); flex: none; }
+.approval-inline .approval-inline-label { flex: none; white-space: nowrap; }
+.approval-inline .dim {
+  color: var(--faint); min-width: 0; max-width: 100%;
+  overflow-wrap: anywhere; word-break: break-all;
+}
 
 /* right inspector + artifact viewer */
 .right-rail {

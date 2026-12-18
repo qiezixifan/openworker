@@ -112,7 +112,8 @@ export function ThinkingBlock({ text, live }: { text: string; live?: boolean }) 
 type ToolItem = Extract<Item, { kind: "tool" }>;
 type ApprovalItem = Extract<Item, { kind: "approval" }>;
 type AssistantItem = Extract<Item, { kind: "assistant" }>;
-type TurnItem = ToolItem | ApprovalItem | AssistantItem;
+type NoticeItem = Extract<Item, { kind: "notice" }>;
+type TurnItem = ToolItem | ApprovalItem | AssistantItem | NoticeItem;
 
 // TurnGroup (§33, absorbs §7's StepGroup): the whole user-message → final-answer span collapses
 // as ONE disclosure — "N steps" — with the agent's narration (assistant text followed by more
@@ -123,6 +124,7 @@ type TurnItem = ToolItem | ApprovalItem | AssistantItem;
 
 type TurnRow =
   | { type: "narr"; text: string }
+  | { type: "note"; text: string }
   | { type: "step"; tool: ToolItem; approval?: ApprovalItem }
   | { type: "ask"; approval: ApprovalItem };
 
@@ -130,11 +132,15 @@ function buildRows(items: TurnItem[]): TurnRow[] {
   // First pass: tool rows in order; then pair each resolved approval with the nearest
   // same-name tool that doesn't have one yet (approvals may stream before or after their call).
   const rows: TurnRow[] = items
-    .filter((it): it is ToolItem | AssistantItem => it.kind !== "approval")
+    .filter((it): it is ToolItem | AssistantItem | NoticeItem => it.kind !== "approval")
     // Thinking-only assistant items (no text) carry nothing narratable — skip the row.
     .filter((it) => it.kind !== "assistant" || it.text)
     .map((it) =>
-      it.kind === "assistant" ? { type: "narr" as const, text: it.text } : { type: "step" as const, tool: it },
+      it.kind === "assistant"
+        ? { type: "narr" as const, text: it.text }
+        : it.kind === "notice"
+          ? { type: "note" as const, text: it.text }
+          : { type: "step" as const, tool: it },
     );
   const approvals = items.filter((it): it is ApprovalItem => it.kind === "approval");
   for (const ap of approvals) {
@@ -396,7 +402,8 @@ function TurnGroup({
   const lastNarr = [...items].reverse().find((it): it is AssistantItem => it.kind === "assistant");
   const liveLine = streamingText || lastNarr?.text || "";
 
-  const nSteps = rows.filter((r) => r.type !== "narr").length;
+  const nSteps = rows.filter((r) => r.type !== "narr" && r.type !== "note").length;
+  const notes = items.filter((it): it is NoticeItem => it.kind === "notice");
   const declined = items.filter((it) => it.kind === "approval" && it.resolved === "deny").length;
   const hiddenTotal = tools.reduce((n, t) => n + (t.hidden || 0), 0);
   const stepsLabel = t("transcript.turn.steps_label", { count: nSteps });
@@ -429,6 +436,12 @@ function TurnGroup({
               </span>
             </>
           )}
+          {notes.length > 0 && (
+            <>
+              {" · "}
+              <span data-testid="stepgroup-compacted">{t("transcript.notice_folded_label")}</span>
+            </>
+          )}
         </span>
         {running && !open && liveLine && (
           <span className="min-w-0 flex-1 truncate" data-testid="turn-live-line">
@@ -442,6 +455,12 @@ function TurnGroup({
             row.type === "narr" ? (
               <div className="turn-narr px-2 py-1 text-ui text-muted max-w-[60ch]" key={i} data-testid="turn-narration">
                 <Markdown text={row.text} />
+              </div>
+            ) : row.type === "note" ? (
+              <div className="turn-note px-2 py-0.5 text-meta text-faint" key={i} data-testid="turn-note">
+                {/^Context compacted/i.test(row.text)
+                  ? t("transcript.context_compacted_detail")
+                  : row.text}
               </div>
             ) : row.type === "ask" ? (
               <div className="flex items-baseline gap-2 px-2 py-0.5" key={i} data-testid="turn-ask">
@@ -569,6 +588,26 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
     | { item: Item; i: number; sources?: MessageSource[]; steps?: Item[] }
   > = [];
   let run: TurnItem[] = [];
+  // Context-compaction markers are not their own transcript rows: they stack inside the
+  // surrounding step group ("N 步 · 上下文已压缩"). A marker seen before any step carries
+  // forward into the next group.
+  let pendingNotes: NoticeItem[] = [];
+  const attachPendingNotes = () => {
+    if (!pendingNotes.length) return;
+    const lastTurn = [...blocks].reverse().find((b) => "turn" in b) as
+      | { turn: TurnItem[]; live?: boolean }
+      | undefined;
+    if (lastTurn) lastTurn.turn.push(...pendingNotes);
+    else pendingNotes.forEach((n) => blocks.push({ item: n, i: -1 }));
+    pendingNotes = [];
+  };
+  const pushTurn = (it: TurnItem) => {
+    if (!run.length && pendingNotes.length) {
+      run.push(...pendingNotes);
+      pendingNotes = [];
+    }
+    run.push(it);
+  };
   // OPE-238: what ran auto-approved in the turn so far. A notice inside a turn (compaction,
   // continuation, a saved memory) breaks the step group but not the turn: the block is
   // emitted once, after the answer, when the next user message arrives or the turn is over.
@@ -584,19 +623,37 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
     const answers: AssistantItem[] = [];
     // A live run with tool activity keeps its trailing text inside as the status line;
     // a live run with NO activity is a plain streaming reply — bubbles, as ever.
-    const keepTrailing = live && turn.some((it) => it.kind !== "assistant");
+    const keepTrailing = live && turn.some((it) => it.kind !== "assistant" && it.kind !== "notice");
     if (!keepTrailing)
       while (turn.length && turn[turn.length - 1].kind === "assistant")
         answers.unshift(turn.pop() as AssistantItem);
-    if (turn.some((it) => it.kind !== "assistant")) blocks.push({ turn, live });
-    else turn.forEach((t) => blocks.push({ item: t, i: -1 }));
+    if (turn.some((it) => it.kind !== "assistant" && it.kind !== "notice")) {
+      blocks.push({ turn, live });
+    } else {
+      const notes = turn.filter((it): it is NoticeItem => it.kind === "notice");
+      if (notes.length) {
+        const lastTurn = [...blocks].reverse().find((b) => "turn" in b) as
+          | { turn: TurnItem[]; live?: boolean }
+          | undefined;
+        if (lastTurn) lastTurn.turn.push(...notes);
+        else notes.forEach((n) => blocks.push({ item: n, i: -1 }));
+      }
+      turn.forEach((it) => {
+        if (it.kind === "assistant") blocks.push({ item: it, i: -1 });
+      });
+    }
     answers.forEach((a) => blocks.push({ item: a, i: -1 }));
     if (!live) pendingUnasked.push(...unaskedTools(turn));
   };
   foldTeamUpdates(items).forEach(({ item, sources, steps }) => {
     const i = items.indexOf(item);
+    if (item.kind === "notice" && item.collapsible) {
+      if (run.length) run.push(item);
+      else pendingNotes.push(item);
+      return;
+    }
     if (item.kind === "tool" || item.kind === "assistant" || (item.kind === "approval" && item.resolved))
-      run.push(item);
+      pushTurn(item);
     else if (
       // PENDING interactive items render elsewhere (approval/question → composer head) and
       // nothing here — if they broke the run, the trailing narration would flash into an
@@ -607,11 +664,13 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
       return;
     } else {
       flush();
+      attachPendingNotes();
       if (item.kind === "user" || item.kind === "connector") emitUnasked();
       blocks.push({ item, i, sources, steps });
     }
   });
   flush(!!running);
+  attachPendingNotes();
   if (!running) emitUnasked();
 
   const lastTurnIndex = blocks.reduce((acc, b, i) => ("turn" in b ? i : acc), -1);
@@ -717,7 +776,7 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
                 <span className={"status " + (item.resolved === "granted" ? "ok" : "denied")}>
                   {item.resolved === "granted" ? "✓" : "✕"}
                 </span>
-                <span>{item.resolved === "granted" ? t("transcript.dir_granted") : t("transcript.dir_declined")}</span>
+                <span className="approval-inline-label">{item.resolved === "granted" ? t("transcript.dir_granted") : t("transcript.dir_declined")}</span>
                 {item.path && <span className="dim">{item.path}</span>}
               </div>
             );
@@ -731,7 +790,7 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
                   <span className={"status " + (item.resolved === "approved" ? "ok" : "denied")}>
                     {item.resolved === "approved" ? "✓" : "✕"}
                   </span>
-                  <span>{item.resolved === "approved" ? t("transcript.plan_approved") : t("transcript.plan_rejected")}</span>
+                  <span className="approval-inline-label">{item.resolved === "approved" ? t("transcript.plan_approved") : t("transcript.plan_rejected")}</span>
                 </div>
               </div>
             );
@@ -753,6 +812,17 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
                     <p key={i}>{para}</p>
                   ))}
                 </div>
+              );
+            }
+            if (item.collapsible) {
+              return (
+                <details className="notice-fold" key={bi} data-testid="notice-fold">
+                  <summary>
+                    <Icon name="chevronRight" size={12} />
+                    <span>{t("transcript.notice_folded_label")}</span>
+                  </summary>
+                  <div className="notice-fold-body">{item.text}</div>
+                </details>
               );
             }
             return (

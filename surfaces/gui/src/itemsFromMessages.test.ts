@@ -106,6 +106,7 @@ describe("itemsFromMessages compaction", () => {
       kind: "notice",
       tone: "info",
       text: "Context compacted — earlier turns were summarized",
+      collapsible: true,
     });
   });
 });

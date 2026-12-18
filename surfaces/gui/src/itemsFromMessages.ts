@@ -5,8 +5,69 @@
 // becomes a `connector` item (rendered as ConnectorMessageCard) instead of a plain user bubble. This
 // generalizes to any connector via the registry — no Slack special-casing here.
 
+import { getI18n } from "react-i18next";
 import type { ConversationMessage } from "./api";
 import type { Attachment, Item } from "./types";
+
+function tr(key: string, vars?: Record<string, unknown>): string {
+  const i18n = getI18n();
+  if (!i18n || !i18n.isInitialized) return key;
+  return String((i18n as any).t(key, vars) ?? key);
+}
+
+export function modelSwitchText(text: string | undefined): string {
+  const raw = String(text || "").trim();
+  const match = raw.match(/^Model switched to\s+(.+)$/i);
+  if (match) return tr("transcript.notice.model_switched_to", { model: match[1] });
+  if (!raw || /^Model switched$/i.test(raw)) return tr("app.notice.model_switched");
+  return raw;
+}
+
+export function compactedText(text: string | undefined): string {
+  const raw = String(text || "").trim();
+  if (!raw || /^Context compacted/i.test(raw)) return tr("transcript.context_compacted_detail");
+  return raw;
+}
+
+function modeLabel(name: string): string | null {
+  const key: Record<string, string> = {
+    discuss: "composer.mode.discuss",
+    plan: "transcript.notice.mode_plan",
+    "ask for approval": "composer.mode.interactive",
+    "bypass approvals": "composer.mode.auto",
+    "dangerously bypass approvals": "transcript.notice.mode_dangerous",
+    "auto-approve": "composer.mode.auto_approve",
+  };
+  const found = key[name.trim().toLowerCase()];
+  return found ? tr(found) : null;
+}
+
+/** Translate the sidecar's persisted English mode/auto-approve notices for display. */
+export function localizeModeNotice(
+  title: string | undefined,
+  text: string | undefined,
+): { title?: string; text: string } {
+  let outTitle = title ? String(title) : undefined;
+  let outText = String(text || "");
+  if (outTitle && /^Auto-approve is on\.?$/i.test(outTitle.trim())) {
+    outTitle = tr("transcript.notice.auto_approve_on");
+  }
+  if (/^Auto-approve is on\.?$/i.test(outText.trim())) {
+    outText = tr("transcript.notice.auto_approve_on");
+  } else if (/^Auto-approve uses a model/i.test(outText.trim())) {
+    outText = tr("transcript.notice.auto_approve_detail");
+  } else if (/^Auto-approve is paused/i.test(outText.trim()) || /^Auto-approve paused/i.test(outText.trim())) {
+    const match = outText.match(/(\d+)\s+actions?/i);
+    outText = tr("transcript.notice.reviewer_paused_detail", { count: match ? match[1] : "" });
+  } else {
+    const switchMatch = outText.trim().match(/^(.+?) is on\.$/i);
+    if (switchMatch) {
+      const label = modeLabel(switchMatch[1]);
+      if (label) outText = tr("transcript.notice.mode_on", { label });
+    }
+  }
+  return outTitle !== undefined ? { title: outTitle, text: outText } : { text: outText };
+}
 
 export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
   const items: Item[] = [];
@@ -116,12 +177,12 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
       // the Transcript only offers the button when it's the transcript tail.
       items.push(
         m.kind === "interrupted"
-          ? { kind: "notice", tone: "warn", text: "Interrupted." }
+          ? { kind: "notice", tone: "warn", text: tr("app.notice.interrupted") }
           : m.kind === "model_switch"
-            ? { kind: "notice", tone: "info", text: m.text || "Model switched" }
+            ? { kind: "notice", tone: "info", text: modelSwitchText(m.text) }
             : m.kind === "compacted"
               ? // The subtle "compacted here" divider (OPE-27) — the transcript itself is intact.
-                { kind: "notice", tone: "info", text: m.text || "Context compacted" }
+                { kind: "notice", tone: "info", text: compactedText(m.text), collapsible: true }
               : m.kind === "mcp_error"
                 ? // A configured MCP server failed to start for this session — informational,
                   // NOT retriable (retry re-runs the model turn, which can't fix a dead server).
@@ -136,17 +197,20 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
                     { kind: "notice", tone: "info", text: m.text || "" }
                   : m.kind === "reviewer_paused"
                     ? // §8.4 breaker: auto-approve paused itself for the rest of the turn.
-                      { kind: "notice", tone: "info", text: m.text || "Auto-approve paused for the rest of this turn." }
+                      { kind: "notice", tone: "info", text: localizeModeNotice(undefined, m.text || tr("transcript.notice.reviewer_paused")).text }
                     : m.kind === "mode_notice"
                       ? // The once-per-session Auto-Approve explainer, in place forever.
-                        { kind: "notice", tone: "info", title: (m as any).title || "Auto-approve is on.", text: m.text || "" }
+                        (() => {
+                          const n = localizeModeNotice((m as any).title, m.text);
+                          return { kind: "notice" as const, tone: "info" as const, ...(n.title ? { title: n.title } : {}), text: n.text };
+                        })()
                       : m.kind === "mode_switch"
                         ? { kind: "notice", tone: "info", text: m.text || "" }
                   : m.kind === "truncated"
                           ? // OPE-171: the turn stopped after repeated output-limit cut-offs with no
                             // action. Retriable like an error: a fresh attempt usually acts.
-                            { kind: "notice", tone: "warn", text: m.text || "Stopped: reply cut off at the output-token limit.", retriable: true }
-                          : { kind: "notice", tone: "warn", text: "Error: " + (m.text || "unknown"), retriable: true },
+                            { kind: "notice", tone: "warn", text: m.text || tr("transcript.notice.truncated_default"), retriable: true }
+                          : { kind: "notice", tone: "warn", text: tr("app.notice.error") + (m.text || tr("app.notice.unknown")), retriable: true },
       );
     }
     if (m.role === "tool" && m._display?.team_created) {
@@ -163,13 +227,15 @@ function mcpNoticeItem(m: ConversationMessage): Item {
   const server =
     (m.server && String(m.server)) || (text.match(/MCP server [“"]([^”"]+)[”"]/) || [])[1];
   if (!server)
-    return { kind: "notice", tone: "warn", text: text || "An MCP server failed to start" };
+    return { kind: "notice", tone: "warn", text: text || tr("transcript.notice.mcp_default") };
   // The old format appended a plain-text Settings pointer — the button replaces it.
-  const detail = text.replace(/\s*—\s*see Settings ▸ Connectors\s*$/u, "");
+  const rawDetail = text.replace(/\s*—\s*see Settings ▸ Connectors\s*$/u, "");
+  const detailMatch = rawDetail.match(/^MCP server [“"]([^”"]+)[”"] failed to start/i);
+  const detail = detailMatch ? tr("transcript.notice.mcp_detail", { server: detailMatch[1] }) : rawDetail;
   return {
     kind: "notice",
     tone: "warn",
-    text: `MCP server “${server}” didn’t start — its tools are unavailable here`,
+    text: tr("transcript.notice.mcp_title", { server }),
     server,
     detail: detail || undefined,
   };

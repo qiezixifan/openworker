@@ -171,8 +171,13 @@ interface Props {
   // Scheduled-band row click: open the Automations surface ON that automation (UX-023).
   onOpenAutomation: (id: string) => void;
   onOpenIntegrations: () => void;
+  // First-class nav rows under New session (Skills / Memory / Connectors).
+  onOpenSkills?: () => void;
+  onOpenMemory?: () => void;
   onOpenAudit: () => void;
   onOpenInbox: () => void;
+  skillsActive?: boolean;
+  memoryActive?: boolean;
   // Remote homes (UX-045): at least one machine is enrolled — unlocks the
   // Machine grouping entry. Row badges key off each session's own tag.
   hasMachines?: boolean;
@@ -1139,6 +1144,47 @@ export function Sidebar(props: Props) {
         </button>
       </div>
 
+      {/* Library / connectors: first-class nav rows right under New session. */}
+      <div className="px-2.5 mt-0.5">
+        <button
+          className={
+            "w-full flex items-center gap-2.5 px-2 py-1.5 rounded-[7px] text-ui text-left hover:bg-chromeHover hover:text-ink " +
+            (props.skillsActive ? "text-ink bg-chromeHover" : "text-muted")
+          }
+          data-testid="nav-skills"
+          onClick={() => props.onOpenSkills?.()}
+        >
+          <Icon name="book" size={15} className="shrink-0" />
+          <span className="flex-1">{t("settings.tab.skills")}</span>
+        </button>
+      </div>
+      <div className="px-2.5 mt-0.5">
+        <button
+          className={
+            "w-full flex items-center gap-2.5 px-2 py-1.5 rounded-[7px] text-ui text-left hover:bg-chromeHover hover:text-ink " +
+            (props.memoryActive ? "text-ink bg-chromeHover" : "text-muted")
+          }
+          data-testid="nav-memory"
+          onClick={() => props.onOpenMemory?.()}
+        >
+          <Icon name="archive" size={15} className="shrink-0" />
+          <span className="flex-1">{t("settings.tab.memory")}</span>
+        </button>
+      </div>
+      <div className="px-2.5 mt-0.5">
+        <button
+          className={
+            "w-full flex items-center gap-2.5 px-2 py-1.5 rounded-[7px] text-ui text-left hover:bg-chromeHover hover:text-ink " +
+            (props.integrationsActive ? "text-ink bg-chromeHover" : "text-muted")
+          }
+          data-testid="nav-connectors"
+          onClick={props.onOpenIntegrations}
+        >
+          <Icon name="plug" size={15} className="shrink-0" />
+          <span className="flex-1">{t("nav.connectors")}</span>
+        </button>
+      </div>
+
       {/* Search: a borderless nav-style entry (not a boxed input) that opens the command-palette
           SearchModal over the whole app. Matches the bottom-nav rows to reduce the boxy look. */}
       <div className="px-2.5 mt-0.5">
@@ -1411,7 +1457,6 @@ export function Sidebar(props: Props) {
                   props.inboxActive,
                   <AttnBadge n={totalAttention} />,
                 )}
-                {appMenuItem("plug", t("nav.connectors"), props.onOpenIntegrations, props.integrationsActive)}
                 <div className="h-px bg-line my-1 mx-2" />
                 {appMenuItem(
                   "gear",

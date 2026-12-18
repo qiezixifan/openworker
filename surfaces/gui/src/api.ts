@@ -2623,6 +2623,64 @@ export async function downloadSessionRecording(sessionId: string, machineId?: st
   return true;
 }
 
+/** Export this machine's chat history as a portable zip (browser download). */
+export async function downloadHistoryBundle(): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`${httpBase()}/v1/history/export`);
+    if (!res.ok) {
+      let message = `导出失败（HTTP ${res.status}）`;
+      try {
+        const data = await res.json();
+        if (data?.error) message = String(data.error);
+      } catch {
+        /* keep default */
+      }
+      return { ok: false, error: message };
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "openworker-history.zip";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Import a chat-history zip produced by downloadHistoryBundle / history_bundle.py. */
+export async function importHistoryBundle(
+  file: File,
+  options?: { overwrite?: boolean },
+): Promise<{
+  ok: boolean;
+  error?: string;
+  fresh?: boolean;
+  added?: number;
+  replaced?: number;
+  skipped?: number;
+  copied?: number;
+}> {
+  try {
+    const qs = options?.overwrite ? "?overwrite=true" : "";
+    const res = await fetch(`${httpBase()}/v1/history/import${qs}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: file,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: data?.error || `导入失败（HTTP ${res.status}）` };
+    }
+    return data;
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /** A machine's sessions (id and title), for picking one recording to save. */
 export async function getMachineSessions(machineId?: string | null): Promise<{ session_id: string; title?: string | null }[]> {
   const res = await fetch(`${engineBase(machineId)}/v1/sessions`);
